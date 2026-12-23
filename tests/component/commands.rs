@@ -1,5 +1,6 @@
-use crate::broker::{Output, json, mcp, run};
-use crate::server::{BIG, server};
+use crate::broker::{Output, json, mcp, named_login, run};
+use crate::server::{BIG, LOGIN, server};
+use dekopon_core::SecretUseProposal;
 use serde_json::json;
 
 fn refused(output: &Output, said: &str) {
@@ -20,7 +21,7 @@ fn mcp_alone_lists_the_services_and_its_help_says_how_to_start() {
     assert_eq!(list.status, 0, "{list:?}");
     assert!(
         list.stdout
-            .starts_with("16 MCP services. `mcp broken` lists its tools")
+            .starts_with("21 MCP services. `mcp asking` lists its tools")
     );
     assert!(
         list.stdout
@@ -317,7 +318,8 @@ fn a_failed_call_is_never_sent_again() {
 fn a_service_that_gives_no_list_says_why() {
     failed(
         &mcp("locked"),
-        "locked answered 401, which refuses this login. The login is the operator's to set: \
+        "locked answered 401, which refuses this login or the lack of one. `mcp` shows the login a \
+         service needs; without one there, ask the operator: \
          {\"error\":\"invalid_token\"}",
     );
     assert_eq!(server().seen("locked").len(), 1);
@@ -326,4 +328,213 @@ fn a_service_that_gives_no_list_says_why() {
         "neither speaks neither MCP 2026-07-28 (it answered 404: <h1>Not here</h1>) nor \
          2025-11-25 (it answered 404: <h1>Not here</h1>)",
     );
+}
+
+#[test]
+fn a_request_for_help_never_calls_a_tool() {
+    for (words, page) in [
+        (
+            "refresh --help",
+            "refresh\n\nmcp helped refresh [flags]\n\n  --help=true|false\n      Send help\n",
+        ),
+        (
+            "post --title --help",
+            "post\n\nmcp helped post TITLE [flags]\n",
+        ),
+        (
+            "post --title a -h",
+            "post\n\nmcp helped post TITLE [flags]\n",
+        ),
+    ] {
+        let help = mcp(&format!("helped {words}"));
+        assert_eq!(help.status, 0, "{help:?}");
+        assert!(help.stdout.starts_with(page), "{}", help.stdout);
+    }
+    assert_eq!(server().methods("helped"), ["tools/list"; 3]);
+
+    // Behind an `=` both are plain values.
+    assert_eq!(
+        mcp("forms refresh --help=true").stdout,
+        "refresh got {\"help\":true}\n"
+    );
+    assert_eq!(
+        mcp("forms post --title=--help").stdout,
+        "post got {\"title\":\"--help\"}\n"
+    );
+}
+
+#[test]
+fn arguments_that_make_no_whole_form_are_refused_before_any_call() {
+    for (words, said) in [
+        (
+            "post --title --draft",
+            "post: --title wants TEXT, and --draft is a flag; for that very text, write --title=--draft",
+        ),
+        (
+            "label --labels name=bug,is_suggestion=treu",
+            "label: --labels is_suggestion: wants true|false, got \"treu\"",
+        ),
+        (
+            "find_person --org a",
+            "find_person: it needs --id INT, or --name TEXT",
+        ),
+        ("share --with team --quietly", "share: it needs --team INT"),
+    ] {
+        let tool = words.split(' ').next().unwrap_or_default();
+        refused(
+            &mcp(&format!("refused {words}")),
+            &format!("{said}\nNothing was called. `mcp refused {tool} --help` shows its arguments"),
+        );
+    }
+    assert_eq!(server().methods("refused"), ["tools/list"; 4]);
+
+    assert_eq!(
+        mcp("forms find_person --org a --name b").stdout,
+        "find_person got {\"org\":\"a\",\"name\":\"b\"}\n"
+    );
+    assert_eq!(
+        mcp("forms share --with team --team 4").stdout,
+        "share got {\"with\":\"team\",\"team\":4}\n"
+    );
+    // The way past a schema that is wrong about itself.
+    assert_eq!(
+        mcp("forms find_person --args {}").stdout,
+        "find_person got {}\n"
+    );
+}
+
+#[test]
+fn help_shows_each_form_a_tool_s_arguments_can_take() {
+    let find = mcp("forms find_person --help").stdout;
+    assert_eq!(
+        find,
+        "\
+find_person
+
+mcp forms find_person ORG [flags]
+and all of one of these lines:
+  --id INT
+  --name TEXT
+
+  --org TEXT (required)
+  --id INT
+  --name TEXT
+  -a, --args JSON|-
+      all arguments at once as a JSON object, sent unchecked; - reads stdin
+"
+    );
+    let share = mcp("forms share --help").stdout;
+    assert_eq!(
+        share,
+        "\
+share
+
+mcp forms share [flags]
+and all of one of these lines:
+  --with person --email TEXT
+  --with team --team INT [--quietly true|false]
+
+  --with person | team (required)
+  --email TEXT
+  --team INT
+  --quietly true|false
+  -a, --args JSON|-
+      all arguments at once as a JSON object, sent unchecked; - reads stdin
+"
+    );
+    // `--repo a/b,c/d` would be one text, so the page doesn't offer it.
+    let label = mcp("forms label --help").stdout;
+    assert!(
+        label.contains("\n  --repo TEXT (repeat for more)\n"),
+        "{label}"
+    );
+}
+
+#[test]
+fn a_result_of_null_is_printed_and_not_taken_for_none() {
+    assert_eq!(mcp("forms look_up").stdout, "null\n");
+    // Before 2026-07-28 a structured result was an object, so there null is no result.
+    assert_eq!(mcp("asking look_up").stdout, "No match\n");
+}
+
+#[test]
+fn a_long_number_goes_out_with_every_digit() {
+    let whole = format!(r#"{{"project":"P1","id":{BIG}}}"#);
+    let filter = format!(r#"[{{"column":"id","op":"eq","value":{BIG}}}]"#);
+    let words = ["tracker", "list_issues"];
+    for (flags, piped) in [
+        (&["--args", &whole][..], None),
+        (&["--args", "-"], Some(whole.as_str())),
+        (&["P1", "--limit", BIG], None),
+        (&["P1", "--filters", &filter], None),
+    ] {
+        let output = run(&[&words[..], flags].concat(), piped, None);
+        assert_eq!(output.status, 0, "{output:?}");
+        let sent = output
+            .stdout
+            .split_once("\"sent\"")
+            .expect("the arguments")
+            .1;
+        assert!(sent.contains(&format!(":{BIG}")), "{output:?}");
+    }
+    let seen = server().seen("tracker");
+    let whole = seen
+        .iter()
+        .filter(|seen| seen.raw.contains(&format!(":{BIG}")));
+    assert_eq!(whole.count(), 4);
+}
+
+#[test]
+fn a_question_in_the_middle_of_an_older_reply_is_shown() {
+    failed(
+        &mcp("asking ask"),
+        "asking asked a question back, which this command can't answer: elicitation/create \
+         {\"message\":\"Which?\"}\n\
+         The call was sent once and may have taken effect. Check before sending it again",
+    );
+}
+
+#[test]
+fn a_service_s_own_crash_may_have_done_the_work() {
+    failed(
+        &mcp("forms crash"),
+        "Internal error\n\
+         The call was sent once and may have taken effect. Check before sending it again",
+    );
+}
+
+#[test]
+fn a_login_is_named_before_the_service_and_only_asked_for_when_named() {
+    assert_eq!(named_login("private list_issues P1"), None);
+    // After the tool's name, the flag is the tool's own.
+    assert_eq!(named_login("private list_issues --secret x"), None);
+    let named = named_login(&format!("--secret {LOGIN} private list_issues P1"));
+    let wanted = SecretUseProposal::HttpBearer {
+        secret: LOGIN.parse().expect("the name"),
+    };
+    assert_eq!(named, Some(wanted));
+
+    // What an agent reads has the whole command.
+    let command = format!("mcp --secret {LOGIN} private");
+    assert!(mcp("").stdout.contains(&format!(
+        "Issues, behind a login. It needs a login: `{command} ...`\n"
+    )));
+    assert!(
+        mcp("private")
+            .stdout
+            .contains(&format!("`{command} TOOL --help` shows one"))
+    );
+    assert!(
+        mcp("private list_issues --help")
+            .stdout
+            .contains(&format!("\n{command} list_issues PROJECT [flags]\n"))
+    );
+    assert!(
+        mcp("private list_issues")
+            .stderr
+            .contains(&format!("`{command} list_issues --help`"))
+    );
+    let wrong = mcp("--secret token private");
+    assert_eq!(wrong.status, 2, "{wrong:?}");
+    assert!(wrong.stderr.contains("drn:secret:<path>"), "{wrong:?}");
 }

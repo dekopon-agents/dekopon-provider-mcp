@@ -22,7 +22,7 @@ pub fn print(result: CallResult) -> Result<String, Failed> {
         .map(|data| format!("{}\n", data.get()));
     if result.is_error == Some(true) {
         let said = if shown.is_empty() {
-            structured
+            structured.filter(|data| data != "null\n")
         } else {
             Some(shown)
         };

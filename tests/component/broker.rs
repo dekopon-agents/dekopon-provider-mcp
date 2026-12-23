@@ -9,7 +9,7 @@ use dekopon_broker_host::{
 use dekopon_capability::{
     ExecutionConstraints, HttpConstraints, ProposedInvocation, broker::AuthorizationGate,
 };
-use dekopon_core::{Actor, TraceId};
+use dekopon_core::{Actor, SecretUseProposal, TraceId};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -65,6 +65,19 @@ fn broker() -> &'static Broker {
             .expect("the component loads");
         Broker { runtime, registry }
     })
+}
+
+/// The login a command names, which the broker is asked for and this provider never sees.
+pub fn named_login(line: &str) -> Option<SecretUseProposal> {
+    let Broker { runtime, registry } = broker();
+    let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    let outcome = runtime
+        .block_on(registry.run_command("mcp", &words, false))
+        .expect("the command runs");
+    match outcome {
+        CommandRunOutcome::Proposed { secret_use, .. } => secret_use,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// Runs `mcp` with these words, split at spaces.

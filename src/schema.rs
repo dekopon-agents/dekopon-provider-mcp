@@ -1,13 +1,15 @@
 //! A tool's input schema, read the way a command line needs it. JSON Schema is open-ended, so what
 //! this doesn't know it lets through: the service has the last word.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Number, Value, json};
 use std::fmt;
 
 /// Kept whole because `$ref` points back into it.
 pub struct Schema<'a>(pub &'a Value);
 
-/// The top level of an input schema: every argument a call may carry, and those it must.
+/// The top level of an input schema: every argument a call may carry, and those it must. A union
+/// there has several forms, and a call is one of them.
+#[derive(Clone)]
 pub struct Root {
     pub properties: Map<String, Value>,
     pub required: Vec<String>,
@@ -54,6 +56,30 @@ pub enum Misfit {
         key: String,
         why: Box<Misfit>,
     },
+    Many(Vec<Misfit>),
+}
+
+impl Misfit {
+    /// Everything wrong with one value, or `Ok` when nothing is.
+    pub fn all(mut found: Vec<Self>) -> Result<(), Self> {
+        match (found.pop(), found.is_empty()) {
+            (None, _) => Ok(()),
+            (Some(only), true) => Err(only),
+            (Some(last), false) => {
+                found.push(last);
+                Err(Self::Many(found))
+            }
+        }
+    }
+
+    /// The more useful of two reasons: a value that names a shape's own keys was meant for it.
+    pub fn nearer(have: Option<Self>, new: Self) -> Self {
+        match (have, new) {
+            (Some(Self::NoKey { .. }) | None, new) if !matches!(new, Self::NoKey { .. }) => new,
+            (Some(have), _) => have,
+            (None, new) => new,
+        }
+    }
 }
 
 impl fmt::Display for Misfit {
@@ -80,6 +106,12 @@ impl fmt::Display for Misfit {
             Self::NotPair(got) => write!(out, "wants key=value, got {got:?}"),
             Self::NotJson(cause) => write!(out, "isn't valid JSON: {cause}"),
             Self::Inside { key, why } => write!(out, "{key}: {why}"),
+            Self::Many(found) => {
+                for (at, why) in found.iter().enumerate() {
+                    write!(out, "{}{why}", if at == 0 { "" } else { "; " })?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -144,6 +176,17 @@ pub fn extra(schema: &Value) -> Extra<'_> {
     }
 }
 
+/// Whether names beyond the listed ones are ruled out, which JSON Schema does only when told to.
+pub fn is_closed(schema: &Value) -> bool {
+    schema.get("additionalProperties") == Some(&Value::Bool(false))
+        && schema.get("patternProperties").is_none()
+}
+
+/// Whether a number is written without a fraction or an exponent, however long it is.
+pub fn is_whole(number: &Number) -> bool {
+    !number.to_string().contains(['.', 'e', 'E'])
+}
+
 /// A value as a person types it: a string without its quotes.
 pub fn text(value: &Value) -> String {
     value
@@ -186,7 +229,10 @@ fn overlay(base: &Value, branch: &Value) -> Value {
     for (key, value) in branch.as_object().into_iter().flatten() {
         match (key.as_str(), out.get_mut(key), value) {
             ("properties", Some(Value::Object(have)), Value::Object(more)) => {
-                have.extend(more.clone());
+                for (key, value) in more {
+                    let both = have.get(key).map(|own| overlay(own, value));
+                    have.insert(key.clone(), both.unwrap_or_else(|| value.clone()));
+                }
             }
             ("required", Some(Value::Array(have)), Value::Array(more)) => {
                 have.extend(more.iter().cloned());
@@ -197,6 +243,41 @@ fn overlay(base: &Value, branch: &Value) -> Value {
         }
     }
     Value::Object(out)
+}
+
+impl Root {
+    /// What these forms take together. An argument whose schema differs between them takes any of
+    /// the schemas, and only what every form needs is required.
+    pub fn of(forms: &[&Value]) -> Self {
+        let mut schemas: Map<String, Value> = Map::new();
+        for (key, own) in forms.iter().flat_map(|form| props(form)) {
+            let seen = schemas.entry(key.clone()).or_insert_with(|| json!([]));
+            if let Value::Array(seen) = seen
+                && !seen.contains(own)
+            {
+                seen.push(own.clone());
+            }
+        }
+        let properties: Map<String, Value> = schemas
+            .into_iter()
+            .map(|(key, seen)| match seen.as_array().map(Vec::as_slice) {
+                Some([only]) => (key, only.clone()),
+                _ => (key, json!({ "anyOf": seen })),
+            })
+            .collect();
+        let mut needed: Vec<String> = Vec::new();
+        for key in forms.first().map(|form| required(form)).unwrap_or_default() {
+            let by_all = forms.iter().all(|form| required(form).contains(&key));
+            // A name the schema never describes is no flag, so the service has to say what it is.
+            if by_all && properties.contains_key(key) && !needed.iter().any(|own| own == key) {
+                needed.push(key.to_owned());
+            }
+        }
+        Self {
+            properties,
+            required: needed,
+        }
+    }
 }
 
 /// How far references and unions are followed: past any published schema, short of a loop.
@@ -270,39 +351,9 @@ impl Schema<'_> {
         out.push(schema.clone());
     }
 
-    /// A union at the top level takes any branch's arguments and needs only those every branch
-    /// needs, so a call the service would accept is never refused here.
-    pub fn root(&self) -> Root {
-        let mut root: Option<Root> = None;
-        for shape in self.shapes(self.0) {
-            let needs: Vec<String> = required(&shape).into_iter().map(str::to_owned).collect();
-            let named = props(&shape).map(|(key, value)| (key.clone(), value.clone()));
-            match &mut root {
-                None => {
-                    root = Some(Root {
-                        properties: named.collect(),
-                        required: needs,
-                    });
-                }
-                Some(root) => {
-                    for (key, value) in named {
-                        root.properties.entry(key).or_insert(value);
-                    }
-                    root.required.retain(|key| needs.contains(key));
-                }
-            }
-        }
-        let mut root = root.unwrap_or(Root {
-            properties: Map::new(),
-            required: Vec::new(),
-        });
-        let mut seen = Vec::new();
-        root.required.retain(|key| {
-            let new = root.properties.contains_key(key) && !seen.contains(key);
-            seen.push(key.clone());
-            new
-        });
-        root
+    /// Each whole set of arguments the top level allows: one, unless there is a union.
+    pub fn forms(&self) -> Vec<Value> {
+        self.shapes(self.0)
     }
 
     /// Whether a value fits, down to names inside nested objects.
@@ -312,7 +363,7 @@ impl Schema<'_> {
             match self.check_one(value, &shape) {
                 Fit::Yes => return Ok(()),
                 // The value has the right type, so this reason is the useful one.
-                Fit::Inside(why) => inner = inner.or(Some(why)),
+                Fit::Inside(why) => inner = Some(Misfit::nearer(inner, why)),
                 Fit::No => {}
             }
         }
@@ -328,7 +379,7 @@ impl Schema<'_> {
             Kind::Choice => choices(shape).any(|choice| choice == value),
             Kind::Null => value.is_null(),
             Kind::Boolean => value.is_boolean(),
-            Kind::Integer => value.is_i64() || value.is_u64(),
+            Kind::Integer => value.as_number().is_some_and(is_whole),
             Kind::Number => value.is_number(),
             Kind::Text => value.is_string(),
             Kind::List => value.is_array(),
@@ -349,12 +400,11 @@ impl Schema<'_> {
     }
 
     fn check_object(&self, map: &Map<String, Value>, shape: &Value) -> Result<(), Misfit> {
-        if let Some(missing) = required(shape)
+        let mut found: Vec<Misfit> = required(shape)
             .into_iter()
-            .find(|key| !map.contains_key(*key))
-        {
-            return Err(Misfit::Needs(missing.to_owned()));
-        }
+            .filter(|key| !map.contains_key(*key))
+            .map(|key| Misfit::Needs(key.to_owned()))
+            .collect();
         for (key, value) in map {
             let schema = match (
                 shape.get("properties").and_then(|named| named.get(key)),
@@ -363,14 +413,19 @@ impl Schema<'_> {
                 (Some(own), _) => own,
                 (None, Extra::Of(more)) => more,
                 (None, Extra::Any) => continue,
-                (None, Extra::None) => return Err(no_key(key, &keys(shape))),
+                (None, Extra::None) => {
+                    found.push(no_key(key, &keys(shape)));
+                    continue;
+                }
             };
-            self.check(value, schema).map_err(|why| Misfit::Inside {
-                key: key.clone(),
-                why: Box::new(why),
-            })?;
+            if let Err(why) = self.check(value, schema) {
+                found.push(Misfit::Inside {
+                    key: key.clone(),
+                    why: Box::new(why),
+                });
+            }
         }
-        Ok(())
+        Misfit::all(found)
     }
 }
 
@@ -390,13 +445,17 @@ pub fn no_key(key: &str, keys: &[&str]) -> Misfit {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Schema, kind, nearest};
+    use super::{Kind, Root, Schema, kind, nearest};
     use serde_json::{Value, json};
 
     fn fits(schema: &Value, value: &Value) -> Result<(), String> {
         Schema(schema)
             .check(value, schema)
             .map_err(|why| why.to_string())
+    }
+
+    fn root(schema: &Value) -> Root {
+        Root::of(&Schema(schema).forms().iter().collect::<Vec<_>>())
     }
 
     #[test]
@@ -406,17 +465,17 @@ mod tests {
             "properties": { "id": { "type": "integer" }, "name": { "type": "string" } },
             "oneOf": [{ "required": ["org", "id"] }, { "required": ["org", "name"] }],
         });
-        let root = Schema(&either).root();
-        assert_eq!(root.properties.keys().collect::<Vec<_>>(), ["id", "name"]);
-        assert!(root.required.is_empty(), "org names no argument");
+        let both = root(&either);
+        assert_eq!(both.properties.keys().collect::<Vec<_>>(), ["id", "name"]);
+        assert!(both.required.is_empty(), "org names no argument");
 
         let shared = json!({ "anyOf": [
             { "properties": { "a": {}, "b": {} }, "required": ["a", "b"] },
             { "properties": { "a": {}, "c": {} }, "required": ["a", "c"] },
         ]});
-        let root = Schema(&shared).root();
-        assert_eq!(root.properties.keys().collect::<Vec<_>>(), ["a", "b", "c"]);
-        assert_eq!(root.required, ["a"]);
+        let both = root(&shared);
+        assert_eq!(both.properties.keys().collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(both.required, ["a"]);
     }
 
     #[test]
@@ -430,7 +489,7 @@ mod tests {
             Value::Null,
         ] {
             assert_eq!(kind(&Schema(&schema).shapes(&schema)[0]), Kind::Any);
-            assert!(Schema(&schema).root().properties.is_empty());
+            assert!(root(&schema).properties.is_empty());
         }
     }
 

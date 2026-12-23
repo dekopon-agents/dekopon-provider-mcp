@@ -128,7 +128,10 @@ fn mirror(
     };
     let is_plain = |shape: &Value| match kind(shape) {
         Kind::Text | Kind::Integer | Kind::Boolean | Kind::Null => true,
-        Kind::Choice => choices(shape).all(|choice| !choice.is_f64() && !choice.is_object()),
+        Kind::Choice => {
+            shape.get("type").is_none_or(|own| own != "number")
+                && choices(shape).all(is_plain_value)
+        }
         Kind::Number | Kind::List | Kind::Object | Kind::Any => false,
     };
     if !schema.shapes(node).iter().all(is_plain) {
@@ -138,6 +141,19 @@ fn mirror(
         path: path.to_vec(),
         name,
     })
+}
+
+/// Text, true/false, null, or a whole number that every reader of JSON holds exactly.
+fn is_plain_value(value: &Value) -> bool {
+    const SAFE: u64 = (1 << 53) - 1;
+    match value {
+        Value::Null | Value::Bool(_) | Value::String(_) => true,
+        Value::Number(_) => {
+            let size = value.as_i64().map(i64::unsigned_abs).or(value.as_u64());
+            size.is_some_and(|size| size <= SAFE)
+        }
+        Value::Array(_) | Value::Object(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +211,18 @@ mod tests {
             ),
             (
                 json!({ "properties": { "a": marked("A", "number") } }),
+                HeaderFault::NotPlain(name()),
+            ),
+            (
+                json!({ "properties": { "a": { "type": "number", "enum": [1], "x-mcp-header": "A" } } }),
+                HeaderFault::NotPlain(name()),
+            ),
+            (
+                json!({ "properties": { "a": { "enum": [["b"]], "x-mcp-header": "A" } } }),
+                HeaderFault::NotPlain(name()),
+            ),
+            (
+                json!({ "properties": { "a": { "enum": [9_007_199_254_740_992_u64], "x-mcp-header": "A" } } }),
                 HeaderFault::NotPlain(name()),
             ),
             (

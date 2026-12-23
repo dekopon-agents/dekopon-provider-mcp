@@ -17,6 +17,8 @@ pub struct Server {
 pub struct Seen {
     pub headers: BTreeMap<String, String>,
     pub body: Value,
+    /// The body before anything read its numbers.
+    pub raw: String,
 }
 
 impl Seen {
@@ -32,7 +34,10 @@ impl Seen {
 /// A number no 64-bit type holds, which must reach the reader digit for digit.
 pub const BIG: &str = "12345678901234567890123";
 
-const SERVICES: [(&str, &str); 15] = [
+/// The name of a login no broker here holds.
+pub const LOGIN: &str = "drn:secret:mcp/private";
+
+const SERVICES: [(&str, &str); 20] = [
     ("tracker", "Issues, on MCP 2026-07-28"),
     ("counted", "The same, for one test alone"),
     ("older", "The same, on the 2025-11-25 handshake"),
@@ -46,6 +51,11 @@ const SERVICES: [(&str, &str); 15] = [
     ("locked", "Wants a login"),
     ("endless", "A list that never ends"),
     ("neither", "Speaks no version of MCP"),
+    ("forms", "Tools whose arguments come in more than one form"),
+    ("helped", "The same, for one test alone"),
+    ("refused", "The same, for one test alone"),
+    ("asking", "Asks in the middle of a reply, on the handshake"),
+    ("private", "Issues, behind a login"),
     ("guarded", "Issues, behind Cedar"),
     ("guarded-older", "Issues on the handshake, behind Cedar"),
 ];
@@ -97,6 +107,9 @@ impl Server {
                     json!({ "url": format!("http://{}/{name}", self.address), "about": about });
                 if *name == "pinned" {
                     service["protocolVersion"] = "2025-11-25".into();
+                }
+                if *name == "private" {
+                    service["secret"] = LOGIN.into();
                 }
                 ((*name).to_owned(), service)
             })
@@ -165,8 +178,9 @@ fn read(stream: &TcpStream) -> Option<(String, Seen)> {
     let length = headers.get("content-length")?.parse().ok()?;
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
-    let body = serde_json::from_slice(&body).ok()?;
-    Some((service, Seen { headers, body }))
+    let raw = String::from_utf8(body).ok()?;
+    let body = serde_json::from_str(&raw).ok()?;
+    Some((service, Seen { headers, body, raw }))
 }
 
 fn error(status: u16, seen: &Seen, code: i64, message: &str) -> Reply {
@@ -180,7 +194,7 @@ fn reply(service: &str, seen: &Seen, before: usize) -> Reply {
     let result = match service {
         "locked" => return Reply::Json(401, r#"{"error":"invalid_token"}"#.to_owned()),
         "neither" => return Reply::Page(404, "<h1>Not   here</h1>"),
-        "older" | "pinned" | "guarded-older" => match on_the_handshake(seen) {
+        "older" | "pinned" | "asking" | "guarded-older" => match on_the_handshake(service, seen) {
             Ok(result) => result,
             Err(reply) => return reply,
         },
@@ -194,6 +208,13 @@ fn reply(service: &str, seen: &Seen, before: usize) -> Reply {
     match (service, seen.method()) {
         ("busy", "tools/call") => Reply::Page(429, "Slow down"),
         ("broken", "tools/call") => Reply::HangUp,
+        ("forms", "tools/call") if seen.body["params"]["name"] == "crash" => {
+            error(500, seen, -32603, "Internal error")
+        }
+        ("asking", "tools/call") if seen.body["params"]["name"] == "ask" => Reply::Stream(format!(
+            "data: {}\n\ndata: {body}\n\n",
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "elicitation/create", "params": { "message": "Which?" } }),
+        )),
         ("strict", _) => Reply::Stream(format!(
             ": hello\r\n\r\nevent: message\r\ndata: {}\r\n\r\nevent: message\r\ndata: {body}\r\n\r\n",
             json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progress": 1 } }),
@@ -241,7 +262,7 @@ fn on_its_own(seen: &Seen) -> Result<(), String> {
 
 /// A service from before 2026-07-28: nothing without its handshake, which it answers with an even
 /// older version than the one it was offered.
-fn on_the_handshake(seen: &Seen) -> Result<Value, Reply> {
+fn on_the_handshake(service: &str, seen: &Seen) -> Result<Value, Reply> {
     if seen.method() == "initialize" {
         return if seen.body["params"]["protocolVersion"] == "2025-11-25" {
             Ok(json!({
@@ -271,7 +292,7 @@ fn on_the_handshake(seen: &Seen) -> Result<Value, Reply> {
             error(400, seen, -32600, "A notice has no id")
         });
     }
-    Ok(answer("older", seen, 0))
+    Ok(answer(service, seen, 0))
 }
 
 fn answer(service: &str, seen: &Seen, before: usize) -> Value {
@@ -292,6 +313,7 @@ fn answer(service: &str, seen: &Seen, before: usize) -> Value {
             Some("") => json!({ "tools": [named("second")], "nextCursor": "last" }),
             Some(_) => json!({ "tools": [named("third")] }),
         },
+        "forms" | "helped" | "refused" | "asking" => json!({ "tools": forms() }),
         "changing" if before == 0 => json!({ "tools": [named("list_projects")] }),
         "changing" => json!({ "tools": [named("list_projects_v2")] }),
         _ => json!({ "resultType": "complete", "tools": tools() }),
@@ -346,6 +368,51 @@ fn tools() -> Value {
     ])
 }
 
+fn forms() -> Value {
+    json!([
+        { "name": "refresh", "inputSchema": { "type": "object", "properties": {
+            "help": { "type": "boolean", "description": "Send help" },
+        } } },
+        { "name": "post", "inputSchema": { "type": "object", "properties": {
+            "title": { "type": "string" }, "draft": { "type": "boolean" },
+        }, "required": ["title"] } },
+        { "name": "find_person", "inputSchema": {
+            "type": "object",
+            "properties": {
+                "org": { "type": "string" }, "id": { "type": "integer" }, "name": { "type": "string" },
+            },
+            "required": ["org"],
+            "oneOf": [{ "required": ["id"] }, { "required": ["name"] }],
+        } },
+        { "name": "share", "inputSchema": { "type": "object", "oneOf": [
+            {
+                "properties": { "with": { "const": "person" }, "email": { "type": "string" } },
+                "required": ["with", "email"],
+            },
+            {
+                "properties": {
+                    "with": { "const": "team" }, "team": { "type": "integer" }, "quietly": { "type": "boolean" },
+                },
+                "required": ["with", "team"],
+            },
+        ] } },
+        { "name": "label", "inputSchema": { "type": "object", "properties": {
+            "repo": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+            "labels": { "type": "array", "items": { "oneOf": [
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": { "name": { "type": "string" }, "is_suggestion": { "type": "boolean" } },
+                    "required": ["name"],
+                },
+            ] } },
+        } } },
+        { "name": "look_up", "inputSchema": { "type": "object" } },
+        { "name": "crash", "inputSchema": { "type": "object" } },
+        { "name": "ask", "inputSchema": { "type": "object" } },
+    ])
+}
+
 fn called(tool: &str, arguments: &Value) -> Value {
     let text = |text: &str| json!([{ "type": "text", "text": text }]);
     match tool {
@@ -363,6 +430,8 @@ fn called(tool: &str, arguments: &Value) -> Value {
             { "type": "resource", "resource": { "uri": "file:///a.md", "text": "attached" } },
             { "type": "resource_link", "name": "b.md", "uri": "file:///b.md" },
         ] }),
+        "look_up" => json!({ "content": text("No match"), "structuredContent": null }),
+        "ask" => json!({ "content": text("Nobody answered"), "isError": true }),
         "guess_issue" => json!({ "resultType": "input_required", "inputRequests": {
             "which": { "method": "elicitation/create", "params": { "message": "Which project?" } },
         } }),

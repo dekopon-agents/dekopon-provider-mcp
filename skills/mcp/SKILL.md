@@ -18,10 +18,12 @@ mcp tracker list_issues --state open --labels bug,docs
 
 `tracker` and its tools stand in for what `mcp` shows you. Read a tool's help before its first call:
 the flags are the service's own names. `read` and `write` in a list are what the service says; `?`
-means it doesn't say, so treat that tool as one that writes.
+means it doesn't say, so treat that tool as one that writes. If `mcp` shows a service as
+`mcp --secret DRN SERVER`, start every command for it that way.
 
 - A list: `--labels bug,docs`, or the flag again for each.
 - An object: `--filters column=status,op=eq`, and the flag again for the next one.
+- Text that looks like a flag: `--title=--draft`.
 - Awkward text or deep JSON: `--args '{"title":"a, b=c"}'`, or pipe it to `--args -`.
 
 ## Keep the result small

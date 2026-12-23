@@ -18,7 +18,7 @@ dekopon-provider-sdk = "=0.126.0"
 clap = { version = "=4.6.6", features = ["derive"] }
 schemars = "=1.2.2"
 serde = { version = "=1.0.230", features = ["derive"] }
-serde_json = { version = "=1.0.157", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "preserve_order", "raw_value"] }
 strsim = "=0.11.1"
 
 [dev-dependencies]

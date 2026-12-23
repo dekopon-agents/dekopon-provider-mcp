@@ -1,3 +1,4 @@
+use dekopon_provider_sdk::SecretDrn;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -16,6 +17,18 @@ pub struct Service {
     pub about: String,
     /// Left out, the version is found out at the start of each command.
     pub protocol_version: Option<Protocol>,
+    /// The name of the login its commands should ask the broker for. Shown, never sent by itself.
+    pub secret: Option<SecretDrn>,
+}
+
+impl Service {
+    /// How a command for this service starts.
+    pub fn command(&self, name: &str) -> String {
+        match &self.secret {
+            Some(secret) => format!("mcp --secret {secret} {name}"),
+            None => format!("mcp {name}"),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]

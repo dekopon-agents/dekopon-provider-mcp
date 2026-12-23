@@ -19,6 +19,7 @@ pub enum McpError {
     /// The tool was called, and this is how it went wrong.
     Call {
         service: String,
+        command: String,
         tool: String,
         failed: Failed,
     },
@@ -32,14 +33,15 @@ pub enum Refusal {
         near: Option<String>,
     },
     NoServiceFlag {
-        service: String,
+        command: String,
         flag: String,
     },
     EmptySearch {
-        service: String,
+        command: String,
     },
     NoTool {
         service: String,
+        command: String,
         wanted: String,
         near: Option<String>,
     },
@@ -48,7 +50,7 @@ pub enum Refusal {
         fault: HeaderFault,
     },
     Words {
-        service: String,
+        command: String,
         tool: String,
         mistakes: Vec<Mistake>,
     },
@@ -71,15 +73,15 @@ impl fmt::Display for McpError {
             Self::NoList { service, fault } => write!(out, "{service} {fault}"),
             Self::Call {
                 service,
+                command,
                 tool,
                 failed,
             } => match failed {
                 Failed::Tool(said) => out.write_str(said),
-                Failed::Fault(Fault::Rpc { error, .. }) => error.fmt(out),
                 Failed::Asked(questions) => write!(
                     out,
                     "{tool} asked a question back, which this command can't answer: {questions}\n\
-                     If one of its arguments can say it, give that: `mcp {service} {tool} --help`"
+                     If one of its arguments can say it, give that: `{command} {tool} --help`"
                 ),
                 Failed::UnknownResult(kind) => write!(
                     out,
@@ -87,7 +89,10 @@ impl fmt::Display for McpError {
                      doesn't know. The call was sent once and may have taken effect"
                 ),
                 Failed::Fault(fault) => {
-                    write!(out, "{service} {fault}")?;
+                    match fault {
+                        Fault::Rpc { error, .. } => error.fmt(out)?,
+                        fault => write!(out, "{service} {fault}")?,
+                    }
                     if fault.may_have_run() {
                         write!(
                             out,
@@ -111,23 +116,24 @@ impl fmt::Display for Refusal {
                 "there is no service {wanted}{} `mcp` lists the services",
                 did_you_mean("", near)
             ),
-            Self::NoServiceFlag { service, flag } => write!(
+            Self::NoServiceFlag { command, flag } => write!(
                 out,
-                "`mcp {service}` has no {flag}. It takes a tool's name or --search WORDS; a \
+                "`{command}` has no {flag}. It takes a tool's name or --search WORDS; a \
                  tool's own flags follow its name"
             ),
-            Self::EmptySearch { service } => write!(
+            Self::EmptySearch { command } => write!(
                 out,
-                "--search wants words, as in `mcp {service} --search create issue`"
+                "--search wants words, as in `{command} --search create issue`"
             ),
             Self::NoTool {
                 service,
+                command,
                 wanted,
                 near,
             } => write!(
                 out,
-                "{service} has no tool {wanted}{} `mcp {service}` lists its tools, \
-                 `mcp {service} --search WORDS` finds one",
+                "{service} has no tool {wanted}{} `{command}` lists its tools, \
+                 `{command} --search WORDS` finds one",
                 did_you_mean("", near)
             ),
             Self::LeftOut { tool, fault } => write!(
@@ -136,7 +142,7 @@ impl fmt::Display for Refusal {
                  can fix that: {fault}"
             ),
             Self::Words {
-                service,
+                command,
                 tool,
                 mistakes,
             } => {
@@ -145,7 +151,7 @@ impl fmt::Display for Refusal {
                 }
                 write!(
                     out,
-                    "Nothing was called. `mcp {service} {tool} --help` shows its arguments"
+                    "Nothing was called. `{command} {tool} --help` shows its arguments"
                 )
             }
         }

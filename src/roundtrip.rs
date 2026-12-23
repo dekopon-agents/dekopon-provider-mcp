@@ -2,7 +2,7 @@
 //! would type, read back, and compared. Then words broken on purpose, which must all be refused.
 
 use crate::args::{Mistake, Parsed, parse};
-use crate::schema::{Kind, Schema, choices, keys, kind, props, required, text};
+use crate::schema::{Kind, Root, Schema, choices, keys, kind, props, required, text};
 use serde_json::{Map, Value, json};
 
 const GITHUB: &str = include_str!("../tests/lists/github.json");
@@ -10,7 +10,9 @@ const DEEPWIKI: &str = include_str!("../tests/lists/deepwiki.json");
 const CALLS_PER_TOOL: usize = 200;
 
 /// Text chosen to look like something else: a flag, a pair, a list, a number, JSON.
-const TEXTS: [&str; 26] = [
+const TEXTS: [&str; 28] = [
+    "--help",
+    "-h",
     "open",
     "Acme, Inc",
     "a=b",
@@ -209,7 +211,8 @@ fn entries(schema: &Schema, list: &[Value], items: &Value) -> Option<Vec<String>
     list.iter()
         .map(|one| {
             let word = text(one);
-            let awkward = word.contains('"')
+            let awkward = word.starts_with('"')
+                || (word.contains('"') && word.contains(','))
                 || word.trim() != word
                 || word.starts_with('[')
                 || word.is_empty();
@@ -227,7 +230,7 @@ fn entries(schema: &Schema, list: &[Value], items: &Value) -> Option<Vec<String>
 /// The arguments as words, in one of the forms the help page teaches.
 fn words(input: &Value, arguments: &Map<String, Value>, dice: &mut Dice) -> Vec<String> {
     let schema = Schema(input);
-    let root = schema.root();
+    let root = root(&schema);
     let mut out = Vec::new();
     let mut whole = Map::new();
     if let ([only], [(key, value)]) = (
@@ -249,7 +252,8 @@ fn words(input: &Value, arguments: &Map<String, Value>, dice: &mut Dice) -> Vec<
             format!("--{}", key.replace('_', "-"))
         };
         let mut say = |word: String| {
-            if dice.coin() {
+            // Help asked for alone is help, so as a value it goes behind the `=`.
+            if dice.coin() && !matches!(word.as_str(), "--help" | "-h") {
                 out.extend([flag.clone(), word]);
             } else {
                 out.push(format!("{flag}={word}"));
@@ -299,6 +303,10 @@ fn words(input: &Value, arguments: &Map<String, Value>, dice: &mut Dice) -> Vec<
         out.extend(["--args".to_owned(), Value::Object(whole).to_string()]);
     }
     out
+}
+
+fn root(schema: &Schema) -> Root {
+    Root::of(&schema.forms().iter().collect::<Vec<_>>())
 }
 
 fn read(input: &Value, words: &[String]) -> Result<Parsed, String> {
@@ -351,7 +359,7 @@ fn every_call_comes_back(tool: &Value, dice: &mut Dice) {
 fn every_broken_call_is_refused(tool: &Value, dice: &mut Dice) {
     let input = &tool["inputSchema"];
     let schema = Schema(input);
-    let root = schema.root();
+    let root = root(&schema);
     let refused = |words: &[String]| {
         let said = read(input, words);
         assert!(
@@ -402,4 +410,27 @@ fn no_github_tool_is_left_out_for_how_it_marks_its_headers() {
         .map(|tool| crate::mirror::mirrors(&tool["inputSchema"]).map(|own| own.len()))
         .sum::<Result<usize, _>>();
     assert_eq!(marked, Ok(104));
+}
+
+#[test]
+fn github_s_labels_and_assignees_refuse_an_object_with_a_mistake_in_it() {
+    let tools = tools(GITHUB);
+    for (name, flag, key) in [
+        ("update_issue_labels", "--labels", "name"),
+        ("update_issue_assignees", "--assignees", "login"),
+    ] {
+        let input = tools.iter().find(|tool| tool["name"] == name);
+        let input = &input.unwrap_or(&Value::Null)["inputSchema"];
+        let said = |value: String| {
+            let rest = ["--owner=a", "--repo=b", "--issue_number=1", flag, &value];
+            read(input, &rest.map(str::to_owned))
+        };
+        assert!(said(format!("{key}=bot,is_suggestion=true")).is_ok());
+        assert_eq!(
+            said(format!("{key}=bot,is_suggestion=treu")),
+            Err(format!(
+                "{flag} is_suggestion: wants true|false, got \"treu\"\n"
+            ))
+        );
+    }
 }

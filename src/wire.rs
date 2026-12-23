@@ -5,8 +5,8 @@ use crate::settings::{Protocol, Service};
 use dekopon_provider_sdk::provider::{
     Header, Http, HttpBuildError, HttpError, HttpErrorCode, Request, Response, method,
 };
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use std::fmt;
@@ -15,6 +15,7 @@ use std::str::Utf8Error;
 const MODERN: &str = "2026-07-28";
 const LEGACY: &str = "2025-11-25";
 const SESSION: &str = "mcp-session-id";
+const INTERNAL_ERROR: i64 = -32603;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,8 +59,14 @@ pub struct CallResult {
     pub result_type: Option<String>,
     pub input_requests: Option<Box<RawValue>>,
     pub content: Option<Vec<Block>>,
+    /// `null` is a result too, so it isn't the same as nothing.
+    #[serde(default, deserialize_with = "present")]
     pub structured_content: Option<Box<RawValue>>,
     pub is_error: Option<bool>,
+}
+
+fn present<'de, D: Deserializer<'de>>(given: D) -> Result<Option<Box<RawValue>>, D::Error> {
+    Deserialize::deserialize(given).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -152,7 +159,8 @@ impl fmt::Display for Fault {
                 match status {
                     401 | 403 => write!(
                         out,
-                        ", which refuses this login. The login is the operator's to set"
+                        ", which refuses this login or the lack of one. `mcp` shows the login a \
+                         service needs; without one there, ask the operator"
                     )?,
                     429 => write!(out, ", which means too many requests; wait before the next")?,
                     _ => {}
@@ -216,10 +224,11 @@ impl Fault {
                     | HttpErrorCode::Internal
             ),
             Self::Status { status, .. } => *status >= 500,
+            Self::Rpc { status, error } => *status >= 500 || error.code == INTERNAL_ERROR,
             Self::NotText(_) | Self::Unreadable(_) | Self::NoReply { .. } | Self::Asked { .. } => {
                 true
             }
-            Self::Request(_) | Self::Rpc { .. } | Self::Neither { .. } => false,
+            Self::Request(_) | Self::Neither { .. } => false,
         }
     }
 }
@@ -311,12 +320,28 @@ impl<'a> Connection<'a> {
             ("name".to_owned(), Value::String(tool.name.clone())),
             ("arguments".to_owned(), Value::Object(arguments)),
         ]);
-        self.ask("tools/call", params, headers)
+        let is_older = !matches!(self.era, Era::Modern);
+        let id = self.next_id();
+        let response = self.post("tools/call", Some(id), params, headers)?;
+        let (mut result, asked): (CallResult, _) = answer(&response, id)?;
+        match asked {
+            // The service gave up waiting for an answer, so its question is what went wrong.
+            Some(asked) if result.is_error == Some(true) => return Err(asked),
+            _ => {}
+        }
+        // Before 2026-07-28 the structured result was always an object, and null meant none.
+        let structured = result.structured_content.as_deref();
+        if is_older && structured.is_some_and(|data| data.get() == "null") {
+            result.structured_content = None;
+        }
+        Ok(result)
     }
 
     fn page(&mut self, cursor: Option<&str>) -> Result<Page, Fault> {
         let cursor = cursor.map(|cursor| ("cursor".to_owned(), Value::String(cursor.to_owned())));
-        self.ask("tools/list", Map::from_iter(cursor), Vec::new())
+        let id = self.next_id();
+        let response = self.post("tools/list", Some(id), Map::from_iter(cursor), Vec::new())?;
+        answer(&response, id).map(|(page, _)| page)
     }
 
     fn shake_hands_and_list(&mut self) -> Result<Page, Fault> {
@@ -328,7 +353,7 @@ impl<'a> Connection<'a> {
         ]);
         let id = self.next_id();
         let response = self.post("initialize", Some(id), params, Vec::new())?;
-        let hello: Hello = answer(&response, id)?;
+        let (hello, _): (Hello, _) = answer(&response, id)?;
         let session = response
             .headers
             .iter()
@@ -347,17 +372,6 @@ impl<'a> Connection<'a> {
     fn next_id(&mut self) -> u32 {
         self.sent += 1;
         self.sent
-    }
-
-    fn ask<T: DeserializeOwned>(
-        &mut self,
-        rpc: &str,
-        params: Map<String, Value>,
-        headers: Vec<(String, String)>,
-    ) -> Result<T, Fault> {
-        let id = self.next_id();
-        let response = self.post(rpc, Some(id), params, headers)?;
-        answer(&response, id)
     }
 
     fn post(
@@ -415,8 +429,9 @@ fn me() -> Value {
     json!({ "name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION") })
 }
 
-/// The result for this request, from a JSON body or an event stream that has ended.
-fn answer<T: DeserializeOwned>(response: &Response, id: u32) -> Result<T, Fault> {
+/// The result for this request, from a JSON body or an event stream that has ended, and the question
+/// an older service asked on the way.
+fn answer<T: DeserializeOwned>(response: &Response, id: u32) -> Result<(T, Option<Fault>), Fault> {
     let status = response.status;
     let failed = !(200..300).contains(&status);
     let text = match std::str::from_utf8(&response.body) {
@@ -430,6 +445,7 @@ fn answer<T: DeserializeOwned>(response: &Response, id: u32) -> Result<T, Fault>
         events(text)
     };
     let mut other = None;
+    let mut asked = None;
     for message in messages {
         let message: Incoming = match serde_json::from_str(&message) {
             Ok(message) => message,
@@ -444,21 +460,24 @@ fn answer<T: DeserializeOwned>(response: &Response, id: u32) -> Result<T, Fault>
             Incoming {
                 error: Some(error), ..
             } if is_mine || has_no_id => {
-                return Err(Fault::Rpc {
+                return Err(asked.unwrap_or_else(|| Fault::Rpc {
                     status,
                     error: Box::new(error),
-                });
+                }));
             }
             Incoming {
                 result: Some(result),
                 ..
-            } if is_mine => return serde_json::from_str(result.get()).map_err(Fault::Unreadable),
+            } if is_mine => {
+                let result = serde_json::from_str(result.get()).map_err(Fault::Unreadable)?;
+                return Ok((result, asked));
+            }
             Incoming {
                 method: Some(method),
                 params,
                 ..
             } if !has_no_id => {
-                other = Some(Fault::Asked {
+                asked = Some(Fault::Asked {
                     method,
                     params: params.map_or_else(String::new, |params| params.get().to_owned()),
                 });
@@ -466,7 +485,7 @@ fn answer<T: DeserializeOwned>(response: &Response, id: u32) -> Result<T, Fault>
             _ => {}
         }
     }
-    Err(match other {
+    Err(match asked.or(other) {
         _ if failed => refusal(response),
         Some(fault) => fault,
         None => Fault::NoReply { status },

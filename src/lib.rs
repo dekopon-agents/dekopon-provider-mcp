@@ -11,7 +11,7 @@ use args::{Mistake, Parsed};
 use dekopon_provider_sdk::provider::{
     Capability, Http, Proposal, Provider, Settings, Stdout, Usage, stdin,
 };
-use dekopon_provider_sdk::{EffectKind, RiskLevel};
+use dekopon_provider_sdk::{EffectKind, RiskLevel, SecretDrn, SecretUseProposal};
 use failure::{Failed, McpError, Refusal};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -46,7 +46,9 @@ A tool's flags carry the service's own names:
   --labels bug,docs                a list, or the flag again for each
   --filters column=status,op=eq    an object, or a list of them with the flag again for each
   --args '{\"state\":\"open\"}'        everything at once as JSON, sent unchecked; --args - reads stdin
+  --title=--draft                  = for a value that looks like a flag; --help alone is always help
 A tool with one required argument also takes it as a bare word.
+A service that needs a login shows it in `mcp`, as `mcp --secret DRN SERVER`. The flag goes first.
 
 Cost: every use of a service reads its tool list again, so 1 or 2 requests, or 4 or 5 to an older
 service. Read one tool's help rather than the whole list, and cut a big result with jq:
@@ -62,6 +64,9 @@ failed call is never sent again by itself.";
     after_help = NEXT
 )]
 pub struct Args {
+    /// The name of a login for the broker to add; it comes before the service
+    #[arg(long, value_name = "DRN")]
+    secret: Option<SecretDrn>,
     /// A service; left out, `mcp` lists them
     server: Option<String>,
     /// One of its tools and that tool's flags, or --search WORDS
@@ -81,10 +86,18 @@ impl Provider for McpProvider {
     type Capabilities = (Call,);
 
     fn propose(
-        Args { server, words }: Self::Args,
+        Args {
+            secret,
+            server,
+            words,
+        }: Self::Args,
         _stdin_piped: bool,
     ) -> Result<Proposal<Self>, Usage> {
-        Ok(Proposal::to::<Call>(CallInput { server, words }))
+        let proposal = Proposal::to::<Call>(CallInput { server, words });
+        Ok(match secret {
+            Some(secret) => proposal.with_secret_use(SecretUseProposal::HttpBearer { secret }),
+            None => proposal,
+        })
     }
 }
 
@@ -121,11 +134,13 @@ fn answer(http: &Http, settings: &McpSettings, input: &CallInput) -> Result<Stri
             near: schema::nearest(wanted, &names),
         }));
     };
-    match Ask::read(name, &input.words).map_err(McpError::Refused)? {
-        Ask::List => connect(http, name, service).map(|(_, list)| help::tools(name, &list)),
-        Ask::Search(words) => {
-            connect(http, name, service).map(|(_, list)| help::search(name, &list, &words))
+    let command = service.command(name);
+    match Ask::read(&command, &input.words).map_err(McpError::Refused)? {
+        Ask::List => {
+            connect(http, name, service).map(|(_, list)| help::tools(name, &command, &list))
         }
+        Ask::Search(words) => connect(http, name, service)
+            .map(|(_, list)| help::search(name, &command, &list, &words)),
         Ask::Tool { tool, words } => use_tool(http, (name, service), tool, words),
     }
 }
@@ -138,7 +153,7 @@ enum Ask<'a> {
 }
 
 impl<'a> Ask<'a> {
-    fn read(service: &str, words: &'a [String]) -> Result<Self, Refusal> {
+    fn read(command: &str, words: &'a [String]) -> Result<Self, Refusal> {
         let Some((first, rest)) = words.split_first() else {
             return Ok(Self::List);
         };
@@ -152,13 +167,13 @@ impl<'a> Ask<'a> {
                 let words = words.join(" ");
                 if words.trim().is_empty() {
                     return Err(Refusal::EmptySearch {
-                        service: service.to_owned(),
+                        command: command.to_owned(),
                     });
                 }
                 Ok(Self::Search(words))
             }
             flag if flag.starts_with('-') => Err(Refusal::NoServiceFlag {
-                service: service.to_owned(),
+                command: command.to_owned(),
                 flag: flag.to_owned(),
             }),
             tool => Ok(Self::Tool { tool, words: rest }),
@@ -183,6 +198,7 @@ fn use_tool(
     wanted: &str,
     words: &[String],
 ) -> Result<String, McpError> {
+    let command = service.command(name);
     let (connection, mut listing) = connect(http, name, service)?;
     if let Some(at) = listing.left_out.iter().position(|(tool, _)| tool == wanted) {
         let (tool, fault) = listing.left_out.swap_remove(at);
@@ -198,19 +214,20 @@ fn use_tool(
     let Some(tool) = found else {
         return Err(McpError::Refused(Refusal::NoTool {
             service: name.to_owned(),
+            command,
             wanted: wanted.to_owned(),
             near: schema::nearest(wanted, &names),
         }));
     };
     let parsed = args::parse(&tool.input_schema, words, piped).map_err(|mistakes| {
         McpError::Refused(Refusal::Words {
-            service: name.to_owned(),
+            command: command.clone(),
             tool: tool.name.clone(),
             mistakes,
         })
     })?;
     let arguments = match parsed {
-        Parsed::Help => return Ok(help::tool(name, tool)),
+        Parsed::Help => return Ok(help::tool(&command, tool)),
         Parsed::Call(arguments) => arguments,
     };
     let result = connection.call(tool, arguments).map_err(Failed::Fault);
@@ -218,6 +235,7 @@ fn use_tool(
         .and_then(output::print)
         .map_err(|failed| McpError::Call {
             service: name.to_owned(),
+            command,
             tool: tool.name.clone(),
             failed,
         })

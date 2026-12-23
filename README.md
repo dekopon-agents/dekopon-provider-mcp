@@ -14,7 +14,9 @@ mcp tracker list_issues --state open --labels bug,docs | jq '.items[].title'
 ```
 
 Wrong words are refused before the tool is called, with exit 2 and the nearest right name. A tool's
-own failure is its own words on stderr, with exit 1.
+own failure is its own words on stderr, with exit 1. `--help` or `-h` alone is always a request for
+help, never a value or a call: `--title=--help` says it as text, and `--help=true` sets a tool's own
+`help` argument.
 
 ## Setting it up
 
@@ -29,6 +31,7 @@ providerSettings:
         url: https://mcp.example.com/mcp
         about: Issues and projects
         # protocolVersion: "2025-11-25"   # optional
+        # secret: drn:secret:mcp/tracker  # optional: the login its commands should name
 ```
 
 It speaks MCP 2026-07-28 and falls back to the 2025-11-25 handshake. `protocolVersion` skips finding
@@ -52,7 +55,12 @@ capabilities:
 ```
 
 A call takes two requests, or five to an older service, and one more for each further page of
-its tool list. A login is the broker's to add; this provider never sees one.
+its tool list.
+
+A command names a login before the service: `mcp --secret drn:secret:mcp/tracker tracker list_issues`.
+That asks the broker to add it as a bearer token, and the broker decides; this provider never sees it.
+With `secret` in the settings, `mcp` and the help pages show the command that way. Without `--secret`
+no login is asked for.
 
 ## What Cedar can hold it to
 
