@@ -18,9 +18,16 @@ dekopon-provider-sdk = "=0.126.0"
 clap = { version = "=4.6.6", features = ["derive"] }
 schemars = "=1.2.2"
 serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision", "preserve_order", "raw_value"] }
+strsim = "=0.11.1"
 
 [dev-dependencies]
+dekopon-broker-host = "=0.126.0"
+dekopon-capability = "=0.126.0"
+dekopon-core = "=0.126.0"
+dekopon-policy = "=0.126.0"
 dekopon-provider-sdk-testkit = "=0.126.0"
+tokio = { version = "=1.55.0", features = ["rt-multi-thread"] }
 
 [lints.rust]
 # `deny`, not `forbid`: wit-bindgen's export glue is `unsafe` by construction and expands in this
