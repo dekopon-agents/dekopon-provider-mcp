@@ -9,8 +9,8 @@ fn refused(output: &Output, said: &str) {
     assert_eq!(output.stdout, "");
 }
 
-fn failed(output: &Output, said: &str) {
-    assert_eq!(output.status, 1, "{output:?}");
+fn failed(output: &Output, status: u8, said: &str) {
+    assert_eq!(output.status, status, "{output:?}");
     assert_eq!(output.stderr, format!("{said}\n"));
     assert_eq!(output.stdout, "");
 }
@@ -21,7 +21,7 @@ fn mcp_alone_lists_the_services_and_its_help_says_how_to_start() {
     assert_eq!(list.status, 0, "{list:?}");
     assert!(
         list.stdout
-            .starts_with("21 MCP services. `mcp asking` lists its tools")
+            .starts_with("26 MCP services. `mcp asking` lists its tools")
     );
     assert!(
         list.stdout
@@ -34,6 +34,19 @@ fn mcp_alone_lists_the_services_and_its_help_says_how_to_start() {
             help.stdout
                 .contains("Start with `mcp`: it lists the services")
         );
+        for text in [
+            help.stdout.as_str(),
+            include_str!("../../README.md"),
+            include_str!("../../skills/mcp/SKILL.md"),
+        ] {
+            for exit in [
+                "Exit 75: busy or rate limited; stderr gives the wait when the service named one.",
+                "Exit 5: it may have taken effect.",
+                "Exit 124: time ran out and nothing was called.",
+            ] {
+                assert!(text.contains(exit), "{exit}");
+            }
+        }
     }
 }
 
@@ -79,6 +92,23 @@ fn search_puts_the_best_match_first() {
     assert_eq!(
         mcp("tracker --search zebra").stdout,
         "None of tracker's 5 tools matches \"zebra\". `mcp tracker` lists them.\n"
+    );
+}
+
+#[test]
+fn search_explains_a_match_left_out_of_the_list() {
+    let found = mcp("tracker --search mismarked");
+    assert_eq!(found.status, 0, "{found:?}");
+    assert_eq!(
+        found.stdout,
+        "None of tracker's 5 tools matches \"mismarked\". `mcp tracker` lists them.\n\
+         left out: mismarked, whose definition breaks MCP's rules: x-mcp-header N is not on text, \
+         an integer or true/false\n"
+    );
+    assert!(
+        mcp("tracker --search marks")
+            .stdout
+            .contains("left out: mismarked,")
     );
 }
 
@@ -166,6 +196,7 @@ fn a_text_result_is_printed_as_text_with_what_it_can_t_show_named() {
 fn a_tool_s_own_failure_is_its_own_words_on_stderr() {
     failed(
         &mcp("tracker close_issue 7"),
+        1,
         "{\"error\": \"no issue 7\",\n \"hint\": \"list_issues shows them\"}",
     );
 }
@@ -174,6 +205,7 @@ fn a_tool_s_own_failure_is_its_own_words_on_stderr() {
 fn a_question_back_is_refused_with_the_question_shown() {
     failed(
         &mcp("tracker guess_issue"),
+        1,
         "guess_issue asked a question back, which this command can't answer: \
          {\"which\":{\"method\":\"elicitation/create\",\"params\":{\"message\":\"Which project?\"}}}\n\
          If one of its arguments can say it, give that: `mcp tracker guess_issue --help`",
@@ -291,24 +323,113 @@ fn a_list_that_never_ends_stops_at_the_grant() {
     assert_eq!(server().seen("endless").len(), 8);
 }
 
+const WARNING: &str =
+    "The call was sent once and may have taken effect. Check before sending it again";
+
 #[test]
-fn a_failed_call_is_never_sent_again() {
+fn an_rpc_refusal_keeps_the_http_status_and_hint_only_outside_success() {
+    for (tool, status) in [("read_page", 401), ("guess_issue", 403)] {
+        failed(
+            &mcp(&format!("denied {tool}")),
+            1,
+            &format!(
+                "Unauthorized\ndenied answered {status}, which refuses this login or the lack of one. \
+                 `mcp` shows the login a service needs; without one there, ask the operator"
+            ),
+        );
+    }
+    failed(&mcp("denied close_issue 7"), 1, "Unauthorized");
+    failed(
+        &mcp("denied list_issues P1"),
+        1,
+        "Bad project\n{\"project\":\"P1\"}\ndenied answered 422",
+    );
+}
+
+#[test]
+fn a_busy_service_gives_its_wait_unless_it_named_none() {
     failed(
         &mcp("busy create_issue --project P1 --title A"),
+        75,
         "busy answered 429, which means too many requests; wait before the next: Slow down",
     );
-    assert_eq!(server().methods("busy"), ["tools/list", "tools/call"]);
+    let hint = "busy answered 429, which means too many requests; wait 30 seconds before the next";
+    failed(&mcp("busy read_page"), 75, &format!("{hint}: Slow down"));
+    failed(&mcp("busy guess_issue"), 75, &format!("Slow down\n{hint}"));
+    failed(
+        &mcp("busy close_issue 7"),
+        5,
+        &format!("Internal error\n{hint}\n{WARNING}"),
+    );
+    assert_eq!(
+        server().methods("busy"),
+        ["tools/list", "tools/call"].repeat(4)
+    );
+}
+
+#[test]
+fn the_last_list_attempt_sets_the_exit_and_keeps_both_reasons() {
+    failed(
+        &mcp("limited"),
+        75,
+        "limited speaks neither MCP 2026-07-28 (it answered 400: Initialize first) nor \
+         2025-11-25 (Slow down\n\
+         it answered 429, which means too many requests; wait until Wed, 21 Oct 2015 07:28:00 GMT \
+         before the next)",
+    );
+}
+
+#[test]
+fn a_failed_list_says_nothing_was_called_only_for_a_tool() {
+    let why = "listdown answered 500: List failed";
+    failed(
+        &mcp("listdown read_page"),
+        1,
+        &format!("{why}\nNothing was called."),
+    );
+    failed(&mcp("listdown"), 1, why);
+    failed(&mcp("listdown --search read"), 1, why);
+    assert_eq!(server().methods("listdown"), ["tools/list"; 3]);
+}
+
+#[test]
+fn a_cut_page_ends_with_an_ellipsis_at_a_character_boundary() {
+    failed(
+        &mcp("longpage"),
+        1,
+        &format!("longpage answered 500: {}…", "x".repeat(299)),
+    );
+}
+
+#[test]
+fn an_uncertain_call_is_never_sent_again() {
+    for (tool, why) in [
+        ("read_page", "failures answered 500: Server failed"),
+        ("guess_issue", "Internal error"),
+        (
+            "close_issue 7",
+            "failures answered close_issue with \"unknown\", a kind of result this command doesn't know.",
+        ),
+    ] {
+        failed(
+            &mcp(&format!("failures {tool}")),
+            5,
+            &format!("{why}\n{WARNING}"),
+        );
+    }
+    assert_eq!(
+        server().methods("failures"),
+        ["tools/list", "tools/call"].repeat(3)
+    );
 
     let output = mcp("broken create_issue --project P1 --title A");
-    assert_eq!(output.status, 1, "{output:?}");
+    assert_eq!(output.status, 5, "{output:?}");
     assert!(
-        output.stderr.starts_with("broken can't be reached: "),
+        output.stderr.starts_with("broken gave no answer: "),
         "{output:?}"
     );
     assert!(
-        output.stderr.ends_with(
-            "\nThe call was sent once and may have taken effect. Check before sending it again\n"
-        ),
+        output.stderr.ends_with(&format!("\n{WARNING}\n")),
         "{output:?}"
     );
     assert_eq!(server().methods("broken"), ["tools/list", "tools/call"]);
@@ -318,6 +439,7 @@ fn a_failed_call_is_never_sent_again() {
 fn a_service_that_gives_no_list_says_why() {
     failed(
         &mcp("locked"),
+        1,
         "locked answered 401, which refuses this login or the lack of one. `mcp` shows the login a \
          service needs; without one there, ask the operator: \
          {\"error\":\"invalid_token\"}",
@@ -325,6 +447,7 @@ fn a_service_that_gives_no_list_says_why() {
     assert_eq!(server().seen("locked").len(), 1);
     failed(
         &mcp("neither"),
+        1,
         "neither speaks neither MCP 2026-07-28 (it answered 404: <h1>Not here</h1>) nor \
          2025-11-25 (it answered 404: <h1>Not here</h1>)",
     );
@@ -488,6 +611,7 @@ fn a_long_number_goes_out_with_every_digit() {
 fn a_question_in_the_middle_of_an_older_reply_is_shown() {
     failed(
         &mcp("asking ask"),
+        5,
         "asking asked a question back, which this command can't answer: elicitation/create \
          {\"message\":\"Which?\"}\n\
          The call was sent once and may have taken effect. Check before sending it again",
@@ -498,8 +622,8 @@ fn a_question_in_the_middle_of_an_older_reply_is_shown() {
 fn a_service_s_own_crash_may_have_done_the_work() {
     failed(
         &mcp("forms crash"),
-        "Internal error\n\
-         The call was sent once and may have taken effect. Check before sending it again",
+        5,
+        &format!("Internal error\nforms answered 500\n{WARNING}"),
     );
 }
 

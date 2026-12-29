@@ -18,6 +18,10 @@ own failure is its own words on stderr, with exit 1. `--help` or `-h` alone is a
 help, never a value or a call: `--title=--help` says it as text, and `--help=true` sets a tool's own
 `help` argument.
 
+- Exit 75: busy or rate limited; stderr gives the wait when the service named one.
+- Exit 5: it may have taken effect. Check before sending it again.
+- Exit 124: time ran out and nothing was called.
+
 ## Setting it up
 
 It does nothing until an operator lists a service and grants `mcp.call`. A service needs a name, an

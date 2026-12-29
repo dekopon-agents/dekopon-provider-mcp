@@ -44,6 +44,10 @@ Join two calls without reading either in full:
 ## When it fails
 
 - Exit 2: the words were wrong and nothing was called. The message has the right name; fix and rerun.
-- Exit 1: the service's own words. A failed call was sent once and never again. If it says the call
-  may have taken effect, look before you repeat a write.
+- Exit 1: the service's own words.
+- Exit 75: busy or rate limited; stderr gives the wait when the service named one.
+- Exit 5: it may have taken effect. Check before sending it again.
+- Exit 124: time ran out and nothing was called.
 - Exit 126: the operator hasn't allowed that service or tool. Say so; another spelling won't help.
+
+A failed call is never sent again by itself.
