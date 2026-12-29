@@ -1,5 +1,6 @@
 //! What an agent reads: the services, one service's tools, one tool's arguments.
 
+use crate::mirror::HeaderFault;
 use crate::schema::{Kind, Root, Schema, choices, extra, kind, props, required, text};
 use crate::settings::Service;
 use crate::wire::{Listing, Tool};
@@ -81,10 +82,13 @@ pub fn tools(service: &str, command: &str, listing: &Listing) -> String {
         count(listing.tools.len(), "tool"),
     );
     out.extend(listing.tools.iter().map(line));
-    for (name, fault) in &listing.left_out {
-        out += &format!("left out: {name}, whose definition breaks MCP's rules: {fault}\n");
-    }
+    out.extend(listing.left_out.iter().map(left_out));
     out
+}
+
+fn left_out((tool, fault): &(Tool, HeaderFault)) -> String {
+    let name = &tool.name;
+    format!("left out: {name}, whose definition breaks MCP's rules: {fault}\n")
 }
 
 const BEST: usize = 15;
@@ -100,10 +104,18 @@ pub fn search(service: &str, command: &str, listing: &Listing, wanted: &str) -> 
         .collect();
     hits.sort_by_key(|(score, _)| Reverse(*score));
     if hits.is_empty() {
-        return format!(
+        let mut out = format!(
             "None of {service}'s {} matches {wanted:?}. `{command}` lists them.\n",
             count(listing.tools.len(), "tool"),
         );
+        out.extend(
+            listing
+                .left_out
+                .iter()
+                .filter(|(tool, _)| score(tool, &words) > 0)
+                .map(left_out),
+        );
+        return out;
     }
     let mut out = format!(
         "{} of {service}'s {} match, best first{}. `{command} TOOL --help` shows one.\n\n",

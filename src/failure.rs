@@ -2,7 +2,7 @@ use crate::args::Mistake;
 use crate::mirror::HeaderFault;
 use crate::schema::did_you_mean;
 use crate::wire::Fault;
-use dekopon_provider_sdk::provider::{Code, Failure};
+use dekopon_provider_sdk::provider::{Code, Failure, HttpErrorCode};
 use std::fmt;
 use std::io;
 
@@ -14,13 +14,14 @@ pub enum McpError {
     /// The service gave no tool list.
     NoList {
         service: String,
+        tool_requested: bool,
         fault: Fault,
     },
     /// The tool was called, and this is how it went wrong.
     Call {
         service: String,
         command: String,
-        tool: String,
+        tool: Box<str>,
         failed: Failed,
     },
     Stdout(io::Error),
@@ -66,43 +67,65 @@ pub enum Failed {
     Fault(Fault),
 }
 
+impl Failed {
+    fn may_have_run(&self) -> bool {
+        match self {
+            Self::UnknownResult(_) => true,
+            Self::Fault(fault) => fault.may_have_run(),
+            Self::Asked(_) | Self::Tool(_) => false,
+        }
+    }
+}
+
 impl fmt::Display for McpError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Refused(refusal) => refusal.fmt(out),
-            Self::NoList { service, fault } => write!(out, "{service} {fault}"),
+            Self::NoList {
+                service,
+                tool_requested,
+                fault,
+            } => {
+                fault.describe(out, service)?;
+                if *tool_requested {
+                    write!(out, "\nNothing was called.")?;
+                }
+                Ok(())
+            }
             Self::Call {
                 service,
                 command,
                 tool,
                 failed,
-            } => match failed {
-                Failed::Tool(said) => out.write_str(said),
-                Failed::Asked(questions) => write!(
-                    out,
-                    "{tool} asked a question back, which this command can't answer: {questions}\n\
-                     If one of its arguments can say it, give that: `{command} {tool} --help`"
-                ),
-                Failed::UnknownResult(kind) => write!(
-                    out,
-                    "{service} answered {tool} with {kind:?}, a kind of result this command \
-                     doesn't know. The call was sent once and may have taken effect"
-                ),
-                Failed::Fault(fault) => {
-                    match fault {
-                        Fault::Rpc { error, .. } => error.fmt(out)?,
-                        fault => write!(out, "{service} {fault}")?,
-                    }
-                    if fault.may_have_run() {
-                        write!(
-                            out,
-                            "\nThe call was sent once and may have taken effect. Check before \
-                             sending it again"
-                        )?;
-                    }
-                    Ok(())
+            } => {
+                match failed {
+                    Failed::Tool(said) => out.write_str(said),
+                    Failed::Asked(questions) => write!(
+                        out,
+                        "{tool} asked a question back, which this command can't answer: {questions}\n\
+                         If one of its arguments can say it, give that: `{command} {tool} --help`"
+                    ),
+                    Failed::UnknownResult(kind) => write!(
+                        out,
+                        "{service} answered {tool} with {kind:?}, a kind of result this command \
+                         doesn't know."
+                    ),
+                    Failed::Fault(Fault::Rpc {
+                        status: 200..=299,
+                        error,
+                        ..
+                    }) => error.fmt(out),
+                    Failed::Fault(fault) => fault.describe(out, service),
+                }?;
+                if failed.may_have_run() {
+                    write!(
+                        out,
+                        "\nThe call was sent once and may have taken effect. Check before \
+                         sending it again"
+                    )?;
                 }
-            },
+                Ok(())
+            }
             Self::Stdout(cause) => write!(out, "the result couldn't be written: {cause}"),
         }
     }
@@ -158,6 +181,15 @@ impl fmt::Display for Refusal {
     }
 }
 
+fn fault_code(fault: &Fault, code: Code) -> Code {
+    match fault {
+        Fault::Neither { legacy, .. } => fault_code(legacy, code),
+        Fault::Status { status: 429, .. } | Fault::Rpc { status: 429, .. } => code.exiting(75),
+        Fault::Http(cause) if cause.code == HttpErrorCode::Timeout => code.exiting(124),
+        _ => code,
+    }
+}
+
 impl Failure for McpError {
     fn code(&self) -> Code {
         const SERVICE_FAILED: Code = Code::new("service-failed");
@@ -165,9 +197,53 @@ impl Failure for McpError {
         const OUTPUT_CLOSED: Code = Code::new("output-closed");
         match self {
             Self::Refused(_) => Code::USAGE,
-            Self::NoList { .. } => SERVICE_FAILED,
+            Self::NoList { fault, .. } => fault_code(fault, SERVICE_FAILED),
+            Self::Call { failed, .. } if failed.may_have_run() => TOOL_FAILED.exiting(5),
+            Self::Call {
+                failed: Failed::Fault(fault),
+                ..
+            } => fault_code(fault, TOOL_FAILED),
             Self::Call { .. } => TOOL_FAILED,
             Self::Stdout(_) => OUTPUT_CLOSED,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dekopon_provider_sdk::provider::HttpError;
+
+    #[test]
+    fn a_timeout_depends_on_whether_the_tool_was_sent() {
+        let timeout = || {
+            Fault::Http(HttpError {
+                code: HttpErrorCode::Timeout,
+                message: "deadline passed".into(),
+            })
+        };
+        let list = McpError::NoList {
+            service: "tracker".into(),
+            tool_requested: false,
+            fault: timeout(),
+        };
+        assert_eq!(list.code().status().get(), 124);
+        assert_eq!(
+            list.to_string(),
+            "tracker gave no answer: timeout: deadline passed"
+        );
+        let call = McpError::Call {
+            service: "tracker".into(),
+            command: "mcp tracker".into(),
+            tool: "read_page".into(),
+            failed: Failed::Fault(timeout()),
+        };
+        assert_eq!(call.code().status().get(), 5);
+        assert_eq!(
+            call.to_string(),
+            format!(
+                "{list}\nThe call was sent once and may have taken effect. Check before sending it again"
+            )
+        );
     }
 }

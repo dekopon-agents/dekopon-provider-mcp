@@ -15,7 +15,7 @@ use dekopon_provider_sdk::{EffectKind, RiskLevel, SecretDrn, SecretUseProposal};
 use failure::{Failed, McpError, Refusal};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use settings::{McpSettings, Service};
+use settings::McpSettings;
 use std::io::{Read, Write};
 use wire::Connection;
 
@@ -53,8 +53,11 @@ A service that needs a login shows it in `mcp`, as `mcp --secret DRN SERVER`. Th
 Cost: every use of a service reads its tool list again, so 1 or 2 requests, or 4 or 5 to an older
 service. Read one tool's help rather than the whole list, and cut a big result with jq:
   mcp SERVER TOOL | jq '.items[:5]'
-Exit 2: the words are wrong and nothing was called. Exit 1: the tool or the service failed. A
-failed call is never sent again by itself.";
+Exit 2: the words are wrong and nothing was called. Exit 1: the tool or the service failed.
+Exit 75: busy or rate limited; stderr gives the wait when the service named one.
+Exit 5: it may have taken effect. Check before sending it again.
+Exit 124: time ran out and nothing was called.
+A failed call is never sent again by itself.";
 
 #[derive(clap::Parser)]
 #[command(
@@ -135,13 +138,16 @@ fn answer(http: &Http, settings: &McpSettings, input: &CallInput) -> Result<Stri
         }));
     };
     let command = service.command(name);
-    match Ask::read(&command, &input.words).map_err(McpError::Refused)? {
-        Ask::List => {
-            connect(http, name, service).map(|(_, list)| help::tools(name, &command, &list))
-        }
-        Ask::Search(words) => connect(http, name, service)
-            .map(|(_, list)| help::search(name, &command, &list, &words)),
-        Ask::Tool { tool, words } => use_tool(http, (name, service), tool, words),
+    let ask = Ask::read(&command, &input.words).map_err(McpError::Refused)?;
+    let (connection, list) = Connection::open(http, service).map_err(|fault| McpError::NoList {
+        service: name.to_owned(),
+        tool_requested: matches!(ask, Ask::Tool { .. }),
+        fault,
+    })?;
+    match ask {
+        Ask::List => Ok(help::tools(name, &command, &list)),
+        Ask::Search(words) => Ok(help::search(name, &command, &list, &words)),
+        Ask::Tool { tool, words } => use_tool(connection, list, name, command, tool, words),
     }
 }
 
@@ -181,28 +187,24 @@ impl<'a> Ask<'a> {
     }
 }
 
-fn connect<'a>(
-    http: &'a Http,
-    name: &str,
-    service: &'a Service,
-) -> Result<(Connection<'a>, wire::Listing), McpError> {
-    Connection::open(http, service).map_err(|fault| McpError::NoList {
-        service: name.to_owned(),
-        fault,
-    })
-}
-
 fn use_tool(
-    http: &Http,
-    (name, service): (&str, &Service),
+    connection: Connection<'_>,
+    mut listing: wire::Listing,
+    name: &str,
+    command: String,
     wanted: &str,
     words: &[String],
 ) -> Result<String, McpError> {
-    let command = service.command(name);
-    let (connection, mut listing) = connect(http, name, service)?;
-    if let Some(at) = listing.left_out.iter().position(|(tool, _)| tool == wanted) {
+    if let Some(at) = listing
+        .left_out
+        .iter()
+        .position(|(tool, _)| tool.name == wanted)
+    {
         let (tool, fault) = listing.left_out.swap_remove(at);
-        return Err(McpError::Refused(Refusal::LeftOut { tool, fault }));
+        return Err(McpError::Refused(Refusal::LeftOut {
+            tool: tool.name,
+            fault,
+        }));
     }
     let names: Vec<&str> = listing
         .tools
@@ -236,7 +238,7 @@ fn use_tool(
         .map_err(|failed| McpError::Call {
             service: name.to_owned(),
             command,
-            tool: tool.name.clone(),
+            tool: tool.name.as_str().into(),
             failed,
         })
 }

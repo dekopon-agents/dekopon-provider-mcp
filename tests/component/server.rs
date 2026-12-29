@@ -37,7 +37,7 @@ pub const BIG: &str = "12345678901234567890123";
 /// The name of a login no broker here holds.
 pub const LOGIN: &str = "drn:secret:mcp/private";
 
-const SERVICES: [(&str, &str); 20] = [
+const SERVICES: [(&str, &str); 25] = [
     ("tracker", "Issues, on MCP 2026-07-28"),
     ("counted", "The same, for one test alone"),
     ("older", "The same, on the 2025-11-25 handshake"),
@@ -47,6 +47,11 @@ const SERVICES: [(&str, &str); 20] = [
     ("github", "GitHub's saved tool list"),
     ("changing", "Renames a tool after the first list"),
     ("busy", "Answers every call with 429"),
+    ("denied", "Refuses a call in MCP's own words"),
+    ("limited", "Gives a wait with a refusal"),
+    ("failures", "Fails after receiving a call"),
+    ("listdown", "Cannot list its tools"),
+    ("longpage", "Refuses with a long page"),
     ("broken", "Hangs up on every call"),
     ("locked", "Wants a login"),
     ("endless", "A list that never ends"),
@@ -66,6 +71,7 @@ enum Reply {
     Opened(String),
     Empty(u16),
     Page(u16, &'static str),
+    RetryAfter(&'static str, Box<Reply>),
     HangUp,
 }
 
@@ -129,7 +135,7 @@ impl Server {
             .collect()
     }
 
-    fn serve(&self, mut stream: TcpStream) {
+    fn serve(&self, stream: TcpStream) {
         let Some((service, seen)) = read(&stream) else {
             return;
         };
@@ -139,7 +145,16 @@ impl Server {
             log.push(seen.clone());
             log.len() - 1
         };
-        let (status, headers, body) = match reply(&service, &seen, before) {
+        reply(&service, &seen, before).send(stream, "");
+    }
+}
+
+impl Reply {
+    fn send(self, mut stream: TcpStream, extra: &str) {
+        let (status, headers, body) = match self {
+            Reply::RetryAfter(wait, inner) => {
+                return inner.send(stream, &format!("Retry-After: {wait}\r\n"));
+            }
             Reply::Json(status, body) => (status, "content-type: application/json", body),
             Reply::Stream(body) => (200, "content-type: text/event-stream", body),
             Reply::Opened(body) => (
@@ -154,7 +169,7 @@ impl Server {
         // A client that has gone away is its own test's business.
         write!(
             stream,
-            "HTTP/1.1 {status} -\r\n{headers}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status} -\r\n{headers}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         )
         .ok();
@@ -192,6 +207,15 @@ fn error(status: u16, seen: &Seen, code: i64, message: &str) -> Reply {
 
 fn reply(service: &str, seen: &Seen, before: usize) -> Reply {
     let result = match service {
+        "listdown" => return Reply::Page(500, "List failed"),
+        "longpage" => return Reply::Json(500, format!("{}é", "x".repeat(299))),
+        "limited" if seen.method() == "initialize" => {
+            return Reply::RetryAfter(
+                "Wed,\t21 Oct 2015 07:28:00 GMT",
+                Box::new(error(429, seen, -32000, "Slow down")),
+            );
+        }
+        "limited" => return Reply::Page(400, "Initialize first"),
         "locked" => return Reply::Json(401, r#"{"error":"invalid_token"}"#.to_owned()),
         "neither" => return Reply::Page(404, "<h1>Not   here</h1>"),
         "older" | "pinned" | "asking" | "guarded-older" => match on_the_handshake(service, seen) {
@@ -206,7 +230,38 @@ fn reply(service: &str, seen: &Seen, before: usize) -> Reply {
     let body = json!({ "jsonrpc": "2.0", "id": seen.body["id"], "result": result });
     let body = body.to_string().replace(&format!("\"{BIG}\""), BIG);
     match (service, seen.method()) {
-        ("busy", "tools/call") => Reply::Page(429, "Slow down"),
+        ("busy", "tools/call") => {
+            let reply = match seen.body["params"]["name"].as_str() {
+                Some("read_page") => Reply::Page(429, "Slow down"),
+                Some("guess_issue") => error(429, seen, -32000, "Slow down"),
+                Some("close_issue") => error(429, seen, -32603, "Internal error"),
+                _ => return Reply::Page(429, "Slow down"),
+            };
+            Reply::RetryAfter("30", Box::new(reply))
+        }
+        ("denied", "tools/call") => {
+            if seen.body["params"]["name"] == "list_issues" {
+                return Reply::Json(422, json!({
+                    "jsonrpc": "2.0", "id": seen.body["id"],
+                    "error": { "code": -32602, "message": "Bad project", "data": {"project": "P1"} }
+                }).to_string());
+            }
+            let status = match seen.body["params"]["name"].as_str() {
+                Some("read_page") => 401,
+                Some("guess_issue") => 403,
+                _ => 200,
+            };
+            error(status, seen, -32000, "Unauthorized")
+        }
+        ("failures", "tools/call") => match seen.body["params"]["name"].as_str() {
+            Some("read_page") => Reply::Page(500, "Server failed"),
+            Some("guess_issue") => error(200, seen, -32603, "Internal error"),
+            _ => Reply::Json(
+                200,
+                json!({"jsonrpc":"2.0", "id":seen.body["id"], "result":{"resultType":"unknown"}})
+                    .to_string(),
+            ),
+        },
         ("broken", "tools/call") => Reply::HangUp,
         ("forms", "tools/call") if seen.body["params"]["name"] == "crash" => {
             error(500, seen, -32603, "Internal error")

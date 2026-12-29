@@ -37,7 +37,7 @@ pub struct Annotations {
 /// A service's tools, and the ones whose definitions MCP says a client must leave out.
 pub struct Listing {
     pub tools: Vec<Tool>,
-    pub left_out: Vec<(String, HeaderFault)>,
+    pub left_out: Vec<(Tool, HeaderFault)>,
 }
 
 #[derive(Deserialize)]
@@ -125,11 +125,13 @@ pub enum Fault {
     Rpc {
         status: u16,
         error: Box<RpcError>,
+        wait: Option<String>,
     },
     /// An HTTP failure with no MCP message in it.
     Status {
         status: u16,
         said: String,
+        wait: Option<String>,
     },
     NotText(Utf8Error),
     Unreadable(serde_json::Error),
@@ -148,47 +150,80 @@ pub enum Fault {
     },
 }
 
-impl fmt::Display for Fault {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Http(cause) => write!(out, "can't be reached: {cause}"),
-            Self::Request(cause) => write!(out, "can't be sent this request: {cause}"),
-            Self::Rpc { error, .. } => write!(out, "refused: {error}"),
-            Self::Status { status, said } => {
-                write!(out, "answered {status}")?;
-                match status {
-                    401 | 403 => write!(
-                        out,
-                        ", which refuses this login or the lack of one. `mcp` shows the login a \
-                         service needs; without one there, ask the operator"
-                    )?,
-                    429 => write!(out, ", which means too many requests; wait before the next")?,
-                    _ => {}
-                }
-                if said.is_empty() {
-                    Ok(())
-                } else {
-                    write!(out, ": {said}")
-                }
-            }
-            Self::NotText(cause) => write!(out, "sent a reply that isn't text: {cause}"),
-            Self::Unreadable(cause) => write!(out, "sent a reply MCP doesn't allow: {cause}"),
-            Self::NoReply { status } => {
-                write!(out, "answered {status} without a reply to this request")
-            }
-            Self::Asked { method, params } => write!(
-                out,
-                "asked a question back, which this command can't answer: {method} {params}"
-            ),
-            Self::Neither { modern, legacy } => write!(
-                out,
-                "speaks neither MCP {MODERN} (it {modern}) nor {LEGACY} (it {legacy})"
-            ),
-        }
+fn answered(
+    out: &mut fmt::Formatter<'_>,
+    service: &str,
+    status: u16,
+    wait: Option<&str>,
+) -> fmt::Result {
+    write!(out, "{service} answered {status}")?;
+    match status {
+        401 | 403 => write!(
+            out,
+            ", which refuses this login or the lack of one. `mcp` shows the login a \
+             service needs; without one there, ask the operator"
+        ),
+        429 => write!(
+            out,
+            ", which means too many requests; wait{} before the next",
+            wait.unwrap_or("")
+        ),
+        _ => Ok(()),
     }
 }
 
 impl Fault {
+    pub fn describe(&self, out: &mut fmt::Formatter<'_>, service: &str) -> fmt::Result {
+        match self {
+            Self::Http(cause) if self.may_have_run() => {
+                write!(out, "{service} gave no answer: {cause}")
+            }
+            Self::Http(cause) => write!(out, "{service} can't be reached: {cause}"),
+            Self::Request(cause) => write!(out, "{service} can't be sent this request: {cause}"),
+            Self::Rpc {
+                status: 200..=299,
+                error,
+                ..
+            } => write!(out, "{service} refused: {error}"),
+            Self::Rpc {
+                status,
+                error,
+                wait,
+            } => {
+                writeln!(out, "{error}")?;
+                answered(out, service, *status, wait.as_deref())
+            }
+            Self::Status { status, said, wait } => {
+                answered(out, service, *status, wait.as_deref())?;
+                if !said.is_empty() {
+                    write!(out, ": {said}")?;
+                }
+                Ok(())
+            }
+            Self::NotText(cause) => write!(out, "{service} sent a reply that isn't text: {cause}"),
+            Self::Unreadable(cause) => {
+                write!(out, "{service} sent a reply MCP doesn't allow: {cause}")
+            }
+            Self::NoReply { status } => {
+                write!(
+                    out,
+                    "{service} answered {status} without a reply to this request"
+                )
+            }
+            Self::Asked { method, params } => write!(
+                out,
+                "{service} asked a question back, which this command can't answer: {method} {params}"
+            ),
+            Self::Neither { modern, legacy } => {
+                write!(out, "{service} speaks neither MCP {MODERN} (")?;
+                modern.describe(out, "it")?;
+                write!(out, ") nor {LEGACY} (")?;
+                legacy.describe(out, "it")?;
+                write!(out, ")")
+            }
+        }
+    }
+
     /// Whether this is how a service from before 2026-07-28 meets a request without a handshake.
     fn is_from_an_older_service(&self) -> bool {
         const HEADER_MISMATCH: i64 = -32020;
@@ -196,7 +231,7 @@ impl Fault {
         const UNSUPPORTED_VERSION: i64 = -32022;
         const NO_SUCH_METHOD: i64 = -32601;
         match self {
-            Self::Rpc { status, error } => match error.code {
+            Self::Rpc { status, error, .. } => match error.code {
                 HEADER_MISMATCH | MISSING_CAPABILITY => false,
                 UNSUPPORTED_VERSION => {
                     let supported = error.data.as_ref().and_then(|data| data.get("supported"));
@@ -224,7 +259,7 @@ impl Fault {
                     | HttpErrorCode::Internal
             ),
             Self::Status { status, .. } => *status >= 500,
-            Self::Rpc { status, error } => *status >= 500 || error.code == INTERNAL_ERROR,
+            Self::Rpc { status, error, .. } => *status >= 500 || error.code == INTERNAL_ERROR,
             Self::NotText(_) | Self::Unreadable(_) | Self::NoReply { .. } | Self::Asked { .. } => {
                 true
             }
@@ -298,7 +333,7 @@ impl<'a> Connection<'a> {
         };
         for tool in tools {
             match (&self.era, mirrors(&tool.input_schema)) {
-                (Era::Modern, Err(fault)) => listing.left_out.push((tool.name, fault)),
+                (Era::Modern, Err(fault)) => listing.left_out.push((tool, fault)),
                 _ => listing.tools.push(tool),
             }
         }
@@ -463,6 +498,7 @@ fn answer<T: DeserializeOwned>(response: &Response, id: u32) -> Result<(T, Optio
                 return Err(asked.unwrap_or_else(|| Fault::Rpc {
                     status,
                     error: Box::new(error),
+                    wait: retry_after(response),
                 }));
             }
             Incoming {
@@ -492,13 +528,38 @@ fn answer<T: DeserializeOwned>(response: &Response, id: u32) -> Result<(T, Optio
     })
 }
 
+fn retry_after(response: &Response) -> Option<String> {
+    let header = response
+        .headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("retry-after"))?;
+    let value = String::from_utf8_lossy(&header.value);
+    let value = value.replace(
+        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+        " ",
+    );
+    let value = value.trim();
+    match value {
+        "" => None,
+        seconds if seconds.bytes().all(|b| b.is_ascii_digit()) => {
+            Some(format!(" {seconds} seconds"))
+        }
+        date => Some(format!(" until {date}")),
+    }
+}
+
 /// A failure that isn't an answer, with the start of what came with it.
 fn refusal(response: &Response) -> Fault {
     let said = String::from_utf8_lossy(&response.body);
-    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    if said.len() > 300 {
+        said.truncate(said.floor_char_boundary(300));
+        said.push('…');
+    }
     Fault::Status {
         status: response.status,
-        said: said[..said.floor_char_boundary(300)].to_owned(),
+        said,
+        wait: retry_after(response),
     }
 }
 
