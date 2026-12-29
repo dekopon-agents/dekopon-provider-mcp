@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.0] - 2026-12-29
+
+- Release from main, without a pull request (#3)
+- Keep HTTP status and retry guidance beside MCP errors (#4)
+
 ## [0.1.0] - 2026-12-23
 
 - `mcp` lists the MCP services an operator set up, `mcp SERVER` lists and searches a service's tools, and `mcp SERVER TOOL --help` shows a tool's arguments. All of it is read from the service in the same command.
