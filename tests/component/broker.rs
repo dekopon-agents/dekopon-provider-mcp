@@ -3,13 +3,14 @@
 
 use crate::server::server;
 use dekopon_broker_host::{
-    BrokerHostError, BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry,
+    BoundCredential, BrokerHostError, BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry,
     CommandRunOutcome, HttpInvocation, RequestAuthorizer, Streams, asset::AssetInputs,
 };
 use dekopon_capability::{
-    ExecutionConstraints, HttpConstraints, ProposedInvocation, broker::AuthorizationGate,
+    ExecutionConstraints, HttpConstraints, ProposedInvocation, SecretUseGrant,
+    broker::AuthorizationGate,
 };
-use dekopon_core::{Actor, SecretUseProposal, TraceId};
+use dekopon_core::{Actor, SecretBytes, SecretUseProposal, TraceId};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -92,10 +93,13 @@ pub fn run(words: &[&str], piped: Option<&str>, cedar: Option<RequestAuthorizer>
     let outcome = runtime
         .block_on(registry.run_command("mcp", &words, piped.is_some()))
         .expect("the command runs");
-    let (capability, input) = match outcome {
+    let (capability, input, secret_use) = match outcome {
         CommandRunOutcome::Proposed {
-            capability, input, ..
-        } => (capability, input),
+            capability,
+            input,
+            secret_use,
+            ..
+        } => (capability, input, secret_use),
         CommandRunOutcome::Rendered {
             stdout,
             stderr,
@@ -109,15 +113,22 @@ pub fn run(words: &[&str], piped: Option<&str>, cedar: Option<RequestAuthorizer>
         }
         CommandRunOutcome::Failed { error } => panic!("{}", error.message),
     };
+    let mut constraints = grant();
+    constraints.secret_use = secret_use.as_ref().map(|_| tracker_grant());
+    let credential = constraints.secret_use.as_ref().map(|binding| {
+        BoundCredential::secret_bearer(SecretBytes::new(synthetic_value().into_bytes()), binding)
+            .expect("synthetic bearer")
+    });
     let proposal = ProposedInvocation::new(
         "one-call".parse().expect("invocation"),
         capability,
         Actor::Agent {
-            agent: "test-agent".parse().expect("agent"),
+            agent: "helper".parse().expect("agent"),
         },
         TraceId::new([1; 16]).expect("trace"),
         input,
-    );
+    )
+    .with_secret_use(secret_use);
     let authorized = AuthorizationGate::new()
         .authorize(
             proposal,
@@ -125,7 +136,7 @@ pub fn run(words: &[&str], piped: Option<&str>, cedar: Option<RequestAuthorizer>
             "decision".to_owned(),
             "broker".parse().expect("principal"),
             "a".repeat(64),
-            grant(),
+            constraints,
         )
         .expect("the grant is valid");
 
@@ -141,7 +152,7 @@ pub fn run(words: &[&str], piped: Option<&str>, cedar: Option<RequestAuthorizer>
     });
     let result = runtime.block_on(registry.invoke_with_storage(
         authorized,
-        None,
+        credential,
         None,
         HttpInvocation {
             authorizer: cedar,
@@ -171,6 +182,43 @@ pub fn run(words: &[&str], piped: Option<&str>, cedar: Option<RequestAuthorizer>
         stdout,
         stderr,
     }
+}
+
+pub const TRACKER: &str = "drn:secret:mcp/tracker";
+
+pub fn synthetic_value() -> String {
+    "x".repeat(24)
+}
+
+/// Use the published binding, moving only the tracker endpoint to the fixture.
+fn tracker_grant() -> SecretUseGrant {
+    let map: Value = serde_json::from_str(include_str!("../../examples/tracker/secret-map.json"))
+        .expect("example map");
+    let tracker = map["secrets"]
+        .as_array()
+        .expect("secrets")
+        .iter()
+        .find(|entry| entry["drn"] == TRACKER)
+        .expect("tracker login");
+    let mut binding = tracker["bindings"][0].clone();
+    assert_eq!(binding["allowedHosts"], tracker["destinations"]);
+    assert_eq!(binding["allowedHosts"], json!(["mcp.example.com"]));
+    assert_eq!(
+        binding["allowedPaths"],
+        json!([{"match": "exact", "path": "/mcp"}])
+    );
+    assert_eq!(
+        binding["maxInjections"],
+        grant().http.expect("HTTP").max_requests
+    );
+    binding["allowedHosts"][0] = server().authority().into();
+    binding["allowedPaths"][0]["path"] = "/tracker".into();
+    binding["secret"] = tracker["drn"].clone();
+    let fields = binding.as_object_mut().expect("binding");
+    assert_eq!(fields.remove("capabilities"), Some(json!(["mcp.call"])));
+    let id = fields.remove("id").expect("binding id");
+    binding["bindingId"] = id;
+    serde_json::from_value(binding).expect("tracker grant")
 }
 
 /// The grant the README shows, with this machine's server added.

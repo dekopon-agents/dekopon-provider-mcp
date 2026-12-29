@@ -1,0 +1,7 @@
+secretMapPath: secret-map.json
+agents:
+  helper:
+    credentials:
+      mcp:
+        default: [drn:secret:mcp/public]
+        pick: [drn:secret:mcp/tracker]
