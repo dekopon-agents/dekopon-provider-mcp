@@ -1,12 +1,13 @@
-//! The two rules the README shows, run by the policy engine the broker uses.
+//! The README rules and optional tracker login, run by the policy engine the broker uses.
 
-use crate::broker::run;
+use crate::broker::{TRACKER, json as output_json, run, synthetic_value};
 use crate::server::server;
 use dekopon_broker_host::RequestAuthorizer;
+use dekopon_core::SecretSinkKind;
 use dekopon_mcp_provider::McpProvider;
 use dekopon_policy::{
     HttpRequestFacts, PolicyContext, PolicyDecision, PolicyEngine, PolicyRequest, PolicyTarget,
-    PolicyWorld, RequestBody,
+    PolicyWorld, RequestBody, SecretSelection,
 };
 
 use serde_json::{Value, json};
@@ -32,6 +33,7 @@ fn engine(rules: &str) -> PolicyEngine {
         .map(|own| (own.id, manifest.id.clone()));
     let world = PolicyWorld::new([], capabilities)
         .expect("the world")
+        .with_secrets([TRACKER.parse().expect("tracker login")])
         .with_group_members([(
             "test-user".parse().expect("principal"),
             "engineering".parse().expect("group"),
@@ -198,4 +200,70 @@ fn the_component_s_own_requests_pass_or_stop_as_the_rules_say() {
         assert_eq!(run(&write, &open).status, 0);
         assert_eq!(calls(), 2);
     }
+}
+
+const TRACKER_POLICY: &str = include_str!("../../examples/tracker/login.cedar");
+
+#[test]
+fn only_the_helper_can_request_the_tracker_login() {
+    let public = rules().concat();
+    let mut login = request();
+    login.target = PolicyTarget::SecretUse {
+        secret: TRACKER.parse().expect("tracker login"),
+        capability: "mcp.call".parse().expect("capability"),
+        provider: "mcp".parse().expect("provider"),
+        sink: SecretSinkKind::HttpBearer,
+        selection: SecretSelection::Proposed,
+    };
+    assert!(!engine(&public).authorize(login.clone()).allowed);
+    let policy = engine(TRACKER_POLICY);
+    assert!(policy.authorize(login.clone()).allowed);
+    login.context.agent = Some("another".to_owned());
+    assert!(!policy.authorize(login).allowed);
+}
+
+#[test]
+fn the_tracker_alone_gets_the_requested_bearer() {
+    let public = rules().concat();
+    let authenticated = format!("{public}{TRACKER_POLICY}");
+    let read = ["tracker", "list_issues", "P1"];
+    let call = |words: &[&str], rules: &str| run(words, None, Some(cedar(rules)));
+    let anonymous = call(&read, &public);
+    assert_eq!(
+        output_json(&anonymous)["items"]
+            .as_array()
+            .expect("items")
+            .len(),
+        2
+    );
+    let with_login = |service| {
+        server()
+            .seen(service)
+            .into_iter()
+            .filter(|seen| seen.headers.contains_key("authorization"))
+            .collect::<Vec<_>>()
+    };
+    assert!(with_login("tracker").is_empty());
+    let named = |words: &[&str]| call(&[&["--secret", TRACKER], words].concat(), &authenticated);
+    assert_eq!(output_json(&named(&read)), output_json(&anonymous));
+    let sent = with_login("tracker");
+    assert_eq!(
+        sent.iter().map(|seen| seen.method()).collect::<Vec<_>>(),
+        ["tools/list", "tools/call"]
+    );
+    assert!(
+        sent.iter()
+            .all(|seen| seen.headers["authorization"] == format!("Bearer {}", synthetic_value()))
+    );
+
+    let write = named(&["tracker", "create_issue", "--project", "P1", "--title", "A"]);
+    assert_eq!(write.status, 126, "{write:?}");
+    let sent = with_login("tracker");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2].method(), "tools/list");
+
+    // Both services are on the same permitted HTTP host. Only the path changes.
+    let elsewhere = named(&["private", "list_issues", "P1"]);
+    assert_eq!(elsewhere.status, 126, "{elsewhere:?}");
+    assert!(with_login("private").is_empty());
 }
