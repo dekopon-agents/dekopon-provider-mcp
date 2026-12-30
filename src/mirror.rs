@@ -1,5 +1,5 @@
-//! `x-mcp-header`: arguments a service wants repeated as HTTP headers.
-//! <https://modelcontextprotocol.io/specification/2026-07-28/server/tools#x-mcp-header>
+// `x-mcp-header`: arguments a service wants repeated as HTTP headers.
+// <https://modelcontextprotocol.io/specification/2026-07-28/server/tools#x-mcp-header>
 
 use crate::schema::{Kind, Schema, choices, kind};
 use serde_json::{Map, Value};
@@ -13,7 +13,6 @@ pub struct Mirror {
     name: String,
 }
 
-/// What makes a definition one a client must leave out.
 #[derive(Debug, Eq, PartialEq)]
 pub enum HeaderFault {
     NotAName(String),
@@ -56,14 +55,12 @@ impl Mirror {
     }
 }
 
-/// Every argument to repeat, or the first thing wrong with how they are marked.
 pub fn mirrors(input: &Value) -> Result<Vec<Mirror>, HeaderFault> {
     let mut found = Vec::new();
     walk(&Schema(input), input, Some(&[]), &mut found)?;
     Ok(found)
 }
 
-/// `path` is the chain of `properties` that leads here, and `None` once anything else is on the way.
 fn walk(
     schema: &Schema,
     node: &Value,
@@ -143,7 +140,6 @@ fn mirror(
     })
 }
 
-/// Text, true/false, null, or a whole number that every reader of JSON holds exactly.
 fn is_plain_value(value: &Value) -> bool {
     const SAFE: u64 = (1 << 53) - 1;
     match value {

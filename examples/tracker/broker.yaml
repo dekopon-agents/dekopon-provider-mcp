@@ -1,0 +1,27 @@
+apiVersion: dekopon.dev/brokerd/v1alpha1
+socketPath: broker.sock
+providers: [mcp-provider.wasm]
+policiesPath: policies.cedar
+principals:
+  test-user:
+    groups: [engineering]
+providerSettings:
+  mcp:
+    servers:
+      tracker:
+        url: https://mcp.example.com/mcp
+        about: Issues and projects
+        # protocolVersion: "2025-11-25"   # optional
+        # secret: drn:secret:mcp/tracker  # show the login in help
+capabilities:
+  mcp:
+    constraints:
+      timeoutMs: 30000
+      http:
+        allowedHosts: [mcp.example.com]
+        allowedMethods: [POST]
+        maxRequests: 8
+        maxRequestBytes: 262144
+        maxResponseBytes: 4194304
+    capabilities:
+      mcp.call: {}

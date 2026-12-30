@@ -1,4 +1,4 @@
-//! MCP over HTTP: 2026-07-28, where every request stands alone, and the 2025-11-25 handshake.
+// MCP over HTTP: 2026-07-28, where every request stands alone, and the 2025-11-25 handshake.
 
 use crate::mirror::{HeaderFault, mirrors};
 use crate::settings::{Protocol, Service};
@@ -34,7 +34,7 @@ pub struct Annotations {
     pub read_only_hint: Option<bool>,
 }
 
-/// A service's tools, and the ones whose definitions MCP says a client must leave out.
+// A service's tools, and the ones whose definitions MCP says a client must leave out.
 pub struct Listing {
     pub tools: Vec<Tool>,
     pub left_out: Vec<(Tool, HeaderFault)>,
@@ -59,7 +59,7 @@ pub struct CallResult {
     pub result_type: Option<String>,
     pub input_requests: Option<Box<RawValue>>,
     pub content: Option<Vec<Block>>,
-    /// `null` is a result too, so it isn't the same as nothing.
+    // `null` is a result too, so it isn't the same as nothing.
     #[serde(default, deserialize_with = "present")]
     pub structured_content: Option<Box<RawValue>>,
     pub is_error: Option<bool>,
@@ -106,7 +106,6 @@ impl fmt::Display for RpcError {
     }
 }
 
-/// Any JSON-RPC message a service may put in a reply.
 #[derive(Deserialize)]
 struct Incoming {
     id: Option<Value>,
@@ -116,18 +115,15 @@ struct Incoming {
     error: Option<RpcError>,
 }
 
-/// Why a request got no usable answer.
 #[derive(Debug)]
 pub enum Fault {
     Http(HttpError),
     Request(HttpBuildError),
-    /// The service said no in MCP's own words.
     Rpc {
         status: u16,
         error: Box<RpcError>,
         wait: Option<String>,
     },
-    /// An HTTP failure with no MCP message in it.
     Status {
         status: u16,
         said: String,
@@ -138,12 +134,11 @@ pub enum Fault {
     NoReply {
         status: u16,
     },
-    /// An older service can ask in the middle of its reply.
+    // An older service can ask in the middle of its reply.
     Asked {
         method: String,
         params: String,
     },
-    /// Neither protocol version got a tool list.
     Neither {
         modern: Box<Fault>,
         legacy: Box<Fault>,
@@ -224,7 +219,6 @@ impl Fault {
         }
     }
 
-    /// Whether this is how a service from before 2026-07-28 meets a request without a handshake.
     fn is_from_an_older_service(&self) -> bool {
         const HEADER_MISMATCH: i64 = -32020;
         const MISSING_CAPABILITY: i64 = -32021;
@@ -248,7 +242,6 @@ impl Fault {
         }
     }
 
-    /// Whether a tool may have run although its answer never came.
     pub fn may_have_run(&self) -> bool {
         match self {
             Self::Http(cause) => matches!(
@@ -274,7 +267,7 @@ fn says_nothing_of_versions(status: u16) -> bool {
 
 enum Era {
     Modern,
-    /// `initialize` is on its way, and no version is agreed yet.
+    // `initialize` is on its way, and no version is agreed yet.
     Opening,
     Legacy {
         version: String,
@@ -282,7 +275,6 @@ enum Era {
     },
 }
 
-/// One service for the length of one command.
 pub struct Connection<'a> {
     http: &'a Http,
     url: &'a str,
@@ -291,8 +283,8 @@ pub struct Connection<'a> {
 }
 
 impl<'a> Connection<'a> {
-    /// Settles the protocol version on `tools/list`, which changes nothing and so can be asked
-    /// twice. By the time a tool is called, there is nothing left to find out.
+    // Settles the protocol version on `tools/list`, which changes nothing and so can be asked
+    // twice. By the time a tool is called, there is nothing left to find out.
     pub fn open(http: &'a Http, service: &'a Service) -> Result<(Self, Listing), Fault> {
         let mut connection = Self {
             http,
@@ -340,7 +332,7 @@ impl<'a> Connection<'a> {
         listing
     }
 
-    /// Takes the connection with it, so a call that failed can't be sent again.
+    // Takes the connection with it, so a call that failed can't be sent again.
     pub fn call(mut self, tool: &Tool, arguments: Map<String, Value>) -> Result<CallResult, Fault> {
         let mut headers = Vec::new();
         if let (Era::Modern, Ok(mirrors)) = (&self.era, mirrors(&tool.input_schema)) {
@@ -464,8 +456,6 @@ fn me() -> Value {
     json!({ "name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION") })
 }
 
-/// The result for this request, from a JSON body or an event stream that has ended, and the question
-/// an older service asked on the way.
 fn answer<T: DeserializeOwned>(response: &Response, id: u32) -> Result<(T, Option<Fault>), Fault> {
     let status = response.status;
     let failed = !(200..300).contains(&status);
@@ -548,7 +538,6 @@ fn retry_after(response: &Response) -> Option<String> {
     }
 }
 
-/// A failure that isn't an answer, with the start of what came with it.
 fn refusal(response: &Response) -> Fault {
     let said = String::from_utf8_lossy(&response.body);
     let mut said = said.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -563,7 +552,6 @@ fn refusal(response: &Response) -> Fault {
     }
 }
 
-/// The data of each server-sent event.
 fn events(stream: &str) -> Vec<String> {
     let mut events = Vec::new();
     let mut data: Vec<&str> = Vec::new();
@@ -580,7 +568,7 @@ fn events(stream: &str) -> Vec<String> {
     events
 }
 
-/// A value as a header carries it: as it is when that's safe, else in MCP's Base64 wrapping.
+// A value as a header carries it: as it is when that's safe, else in MCP's Base64 wrapping.
 fn header_text(value: &str) -> String {
     let plain = value.trim() == value
         && value.bytes().all(|byte| (0x20..0x7f).contains(&byte))

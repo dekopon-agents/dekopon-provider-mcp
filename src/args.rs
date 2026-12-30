@@ -1,5 +1,3 @@
-//! The words after a tool's name, as the `arguments` of a `tools/call`.
-
 use crate::help::word;
 use crate::schema::{
     Extra, Kind, Misfit, Root, Schema, choices, did_you_mean, extra, find, is_closed, is_whole,
@@ -15,7 +13,6 @@ pub enum Parsed {
     Call(Map<String, Value>),
 }
 
-/// One thing wrong with the words. A refusal lists them all, so one more try is enough.
 #[derive(Debug)]
 pub enum Mistake {
     NoFlag {
@@ -26,15 +23,12 @@ pub enum Mistake {
     NoValue {
         flag: String,
         wants: String,
-        /// The flag that stood where the value belongs.
         next: Option<String>,
     },
     Twice(String),
     Stray(String),
     Missing(Need),
-    /// Each entry is all that one of the tool's forms still needs.
     MissingOneOf(Vec<Vec<Need>>),
-    /// An argument that only another of the tool's forms takes.
     OtherForm(String),
     Misfit {
         flag: String,
@@ -106,7 +100,7 @@ impl fmt::Display for Mistake {
 
 const WHOLE: &str = "--args";
 
-/// Reads the words against the tool's own schema. `stdin` is asked for only by `--args -`.
+// Reads the words against the tool's own schema. `stdin` is asked for only by `--args -`.
 pub fn parse(
     input: &Value,
     words: &[String],
@@ -183,13 +177,10 @@ pub fn parse(
     Err(refused)
 }
 
-/// A word by itself. `--title=--help` is how to say it as a value, and `--help=true` how to give a
-/// tool its own `help` argument.
 fn is_help(word: &str) -> bool {
     matches!(word, "--help" | "-h")
 }
 
-/// Whether an argument with listed choices, such as `--kind user`, says another form is meant.
 fn ruled_out(schema: &Schema, form: &Value, arguments: &Map<String, Value>) -> bool {
     props(form)
         .filter_map(|(key, own)| Some((own, arguments.get(key)?)))
@@ -231,15 +222,12 @@ struct Line<'a, 'w> {
     words: std::slice::Iter<'w, String>,
     arguments: Map<String, Value>,
     whole: Option<&'w str>,
-    /// Arguments given with a value that doesn't fit: wrong, but not missing.
     tried: Vec<String>,
     mistakes: Vec<Mistake>,
 }
 
-/// What a flag got.
 enum Given<'w> {
     Value(&'w str),
-    /// Nothing, or another flag in its place.
     Nothing(Option<&'w str>),
 }
 
@@ -309,7 +297,7 @@ impl<'a, 'w> Line<'a, 'w> {
         }
     }
 
-    /// A flag's value. The tool's own flags are never one: `--title --draft` forgot the title.
+    // A flag's value. The tool's own flags are never one: `--title --draft` forgot the title.
     fn value(&mut self, inline: Option<&'w str>) -> Given<'w> {
         if let Some(value) = inline {
             return Given::Value(value);
@@ -366,7 +354,6 @@ impl<'a, 'w> Line<'a, 'w> {
                 });
             }
         };
-        // A flag given again adds to a list, and is a mistake for anything else.
         match (self.arguments.get_mut(key), value) {
             (None, value) => {
                 self.arguments.insert(key.to_owned(), value);
@@ -392,7 +379,6 @@ impl<'a, 'w> Line<'a, 'w> {
     }
 }
 
-/// The words, read.
 struct Read<'w> {
     arguments: Map<String, Value>,
     whole: Option<&'w str>,
@@ -401,8 +387,6 @@ struct Read<'w> {
 }
 
 impl Read<'_> {
-    /// The arguments, when the words were right and all of one form is there. Otherwise every
-    /// mistake, in the words and in what they add up to.
     fn fit(
         self,
         schema: &Schema,
@@ -485,7 +469,7 @@ impl Read<'_> {
     }
 }
 
-/// A number as JSON writes it. It keeps its digits, however many.
+// A number as JSON writes it. It keeps its digits, however many.
 fn number(given: &str) -> Option<Number> {
     let number = serde_json::from_str(given).ok()?;
     (given.trim() == given).then_some(number)
@@ -495,13 +479,13 @@ fn is_number(given: &str) -> bool {
     number(given).is_some()
 }
 
-/// Past what 64 bits hold, where many a reader of JSON would round it.
+// Past what 64 bits hold, where many a reader of JSON would round it.
 fn is_huge(number: &Number) -> bool {
     is_whole(number) && !number.is_i64() && !number.is_u64()
 }
 
-/// Whether broken JSON was still meant as JSON. `[a,b]` and a lone `{` may be plain words, and so
-/// may `["a, b",c]` where only a list is wanted.
+// Whether broken JSON was still meant as JSON. `[a,b]` and a lone `{` may be plain words, and so
+// may `["a, b",c]` where only a list is wanted.
 fn begins_as_json(given: &str, may_be_text: bool) -> bool {
     let start: String = given
         .chars()
@@ -513,11 +497,9 @@ fn begins_as_json(given: &str, may_be_text: bool) -> bool {
         || (may_be_text && start.starts_with("[\""))
 }
 
-/// How many lists deep one plain word is wrapped. A list whose items are that list again never ends.
+// How many lists deep one plain word is wrapped. A list whose items are that list again never ends.
 const DEEPEST_WORD: usize = 8;
 
-/// One value from its words. What a schema allows decides how they read: `12` is a number for a
-/// number and text for text. Where both are allowed, only what JSON would call a number is one.
 pub fn read(schema: &Schema, given: &str, wanted: &Value) -> Result<Value, Misfit> {
     read_within(schema, given, wanted, 0)
 }
@@ -613,7 +595,6 @@ fn read_within(
     }))
 }
 
-/// Whether the words start as `key=` for one of the object's own keys, or any key if it's open.
 fn keyed(given: &str, object: &Value) -> bool {
     starts_with_own_key(given, object) || (!matches!(extra(object), Extra::None) && named(given))
 }
@@ -629,7 +610,6 @@ fn wrong_key(given: &str, object: &Value) -> Option<Misfit> {
     Some(no_key(key.trim(), &keys(object)))
 }
 
-/// `word=` at the start, which is what makes a comma end the value before it.
 fn named(rest: &str) -> bool {
     let of_a_key = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
     rest.split_once('=').is_some_and(|(key, _)| {
@@ -638,7 +618,6 @@ fn named(rest: &str) -> bool {
     })
 }
 
-/// `column=status,op=in,values=open,closed`: a comma ends a value only when `word=` follows it.
 fn pairs(schema: &Schema, given: &str, object: &Value) -> Result<Value, Misfit> {
     let names = keys(object);
     let mut out = Map::new();
@@ -692,7 +671,6 @@ fn pairs(schema: &Schema, given: &str, object: &Value) -> Result<Value, Misfit> 
             }
         }
     }
-    // A fixed value the service insists on is filled in.
     for (key, wanted) in props(object).filter(|(key, _)| required(object).contains(&key.as_str())) {
         if let (None, [only]) = (out.get(key), schema.shapes(wanted).as_slice())
             && let (Some(fixed), None) = (choices(only).next(), choices(only).nth(1))
@@ -713,7 +691,6 @@ enum Taken<'a> {
     Bare(&'a str),
 }
 
-/// One value off the front of `value,key=...`, and what follows its comma.
 fn take(after: &str) -> (Taken<'_>, &str) {
     if let Some(open) = after.strip_prefix('"') {
         if let Some((value, rest)) = open.split_once("\",") {
@@ -732,7 +709,7 @@ fn take(after: &str) -> (Taken<'_>, &str) {
     }
 }
 
-/// `a,b,"c, d"`, as `gh --label` reads it.
+// `a,b,"c, d"`, as `gh --label` reads it.
 fn split(given: &str) -> Vec<String> {
     let given = given
         .strip_prefix('[')
@@ -757,8 +734,6 @@ fn split(given: &str) -> Vec<String> {
     out
 }
 
-/// `"c, d"` off the front, and what follows its comma. Quotes around less than a whole entry are
-/// part of its text: `"exact phrase" word`.
 fn quoted_entry(entries: &str) -> Option<(&str, Option<&str>)> {
     let open = entries.strip_prefix('"')?;
     open.match_indices('"').find_map(|(at, _)| {

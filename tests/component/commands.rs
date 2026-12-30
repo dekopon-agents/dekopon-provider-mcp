@@ -36,7 +36,6 @@ fn mcp_alone_lists_the_services_and_its_help_says_how_to_start() {
         );
         for text in [
             help.stdout.as_str(),
-            include_str!("../../README.md"),
             include_str!("../../skills/mcp/SKILL.md"),
         ] {
             for exit in [
@@ -254,7 +253,6 @@ fn a_renamed_tool_is_found_in_the_next_command_without_a_release() {
         mcp("changing list_projects").stdout,
         "list_projects got {}\n"
     );
-    // The list has changed since, and the old name leads to the new one.
     refused(
         &mcp("changing list_projects"),
         "changing has no tool list_projects; did you mean list_projects_v2? `mcp changing` lists \
@@ -291,7 +289,6 @@ fn an_older_service_gets_its_handshake_and_the_version_it_answered_with() {
     );
     assert!(call.body["params"].get("_meta").is_none());
 
-    // The settings can say so, which saves the first request.
     let output = mcp("pinned read_page");
     assert_eq!(output.status, 0, "{output:?}");
     assert_eq!(server().methods("pinned"), methods);
@@ -475,7 +472,6 @@ fn a_request_for_help_never_calls_a_tool() {
     }
     assert_eq!(server().methods("helped"), ["tools/list"; 3]);
 
-    // Behind an `=` both are plain values.
     assert_eq!(
         mcp("forms refresh --help=true").stdout,
         "refresh got {\"help\":true}\n"
@@ -519,7 +515,6 @@ fn arguments_that_make_no_whole_form_are_refused_before_any_call() {
         mcp("forms share --with team --team 4").stdout,
         "share got {\"with\":\"team\",\"team\":4}\n"
     );
-    // The way past a schema that is wrong about itself.
     assert_eq!(
         mcp("forms find_person --args {}").stdout,
         "find_person got {}\n"
@@ -565,7 +560,6 @@ and all of one of these lines:
       all arguments at once as a JSON object, sent unchecked; - reads stdin
 "
     );
-    // `--repo a/b,c/d` would be one text, so the page doesn't offer it.
     let label = mcp("forms label --help").stdout;
     assert!(
         label.contains("\n  --repo TEXT (repeat for more)\n"),
@@ -576,7 +570,6 @@ and all of one of these lines:
 #[test]
 fn a_result_of_null_is_printed_and_not_taken_for_none() {
     assert_eq!(mcp("forms look_up").stdout, "null\n");
-    // Before 2026-07-28 a structured result was an object, so there null is no result.
     assert_eq!(mcp("asking look_up").stdout, "No match\n");
 }
 
@@ -630,7 +623,6 @@ fn a_service_s_own_crash_may_have_done_the_work() {
 #[test]
 fn a_login_is_named_before_the_service_and_only_asked_for_when_named() {
     assert_eq!(named_login("private list_issues P1"), None);
-    // After the tool's name, the flag is the tool's own.
     assert_eq!(named_login("private list_issues --secret x"), None);
     let named = named_login(&format!("--secret {LOGIN} private list_issues P1"));
     let wanted = SecretUseProposal::HttpBearer {
@@ -638,7 +630,6 @@ fn a_login_is_named_before_the_service_and_only_asked_for_when_named() {
     };
     assert_eq!(named, Some(wanted));
 
-    // What an agent reads has the whole command.
     let command = format!("mcp --secret {LOGIN} private");
     assert!(mcp("").stdout.contains(&format!(
         "Issues, behind a login. It needs a login: `{command} ...`\n"

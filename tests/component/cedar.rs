@@ -1,5 +1,3 @@
-//! The README rules and optional tracker login, run by the policy engine the broker uses.
-
 use crate::broker::{TRACKER, json as output_json, run, synthetic_value};
 use crate::server::server;
 use dekopon_broker_host::RequestAuthorizer;
@@ -15,14 +13,11 @@ use std::sync::Arc;
 
 const HOST: &str = "mcp.example.com";
 
-/// The README's Cedar, the open rule and then the one that names tools.
 fn rules() -> [String; 2] {
-    let blocks: Vec<String> = include_str!("../../README.md")
-        .split("```cedar\n")
-        .skip(1)
-        .filter_map(|block| Some(block.split_once("```")?.0.to_owned()))
-        .collect();
-    blocks.try_into().expect("two rules in the README")
+    [
+        include_str!("../../examples/tracker/open.cedar").to_owned(),
+        include_str!("../../examples/tracker/named-tools.cedar").to_owned(),
+    ]
 }
 
 fn engine(rules: &str) -> PolicyEngine {
@@ -38,7 +33,7 @@ fn engine(rules: &str) -> PolicyEngine {
             "test-user".parse().expect("principal"),
             "engineering".parse().expect("group"),
         )]);
-    PolicyEngine::new(rules, &world).expect("the README's rules are valid")
+    PolicyEngine::new(rules, &world).expect("the example's rules are valid")
 }
 
 fn request() -> PolicyRequest {
@@ -81,7 +76,6 @@ fn call(tool: &str, arguments: Value) -> Value {
 
 const HANDSHAKE_AND_LIST: [&str; 3] = ["initialize", "notifications/initialized", "tools/list"];
 
-/// Requests a rule that names tools must refuse, however they are dressed.
 fn dressed_up_writes() -> Vec<(&'static str, String)> {
     let write = call("create_issue", json!({ "title": "x" }));
     let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
@@ -148,12 +142,10 @@ fn the_named_tools_rule_refuses_every_other_tool_however_it_is_sent() {
             "{what}, to another service"
         );
     }
-    // The README says so: what Cedar can't read is refused, a named tool's call as well.
     let long = call("list_issues", json!({ "query": "x".repeat(17_000) }));
     assert!(!decide(&engine, HOST, long.to_string()).allowed);
 }
 
-/// The same rules on the requests the component itself makes.
 fn cedar(rules: &str) -> RequestAuthorizer {
     let engine = Arc::new(engine(&rules.replace(HOST, "127.0.0.1")));
     Arc::new(move |facts| {

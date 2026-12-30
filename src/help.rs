@@ -1,5 +1,3 @@
-//! What an agent reads: the services, one service's tools, one tool's arguments.
-
 use crate::mirror::HeaderFault;
 use crate::schema::{Kind, Root, Schema, choices, extra, kind, props, required, text};
 use crate::settings::Service;
@@ -40,7 +38,6 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The first sentences of a description, or as many words as fit.
 fn opening(text: &str) -> String {
     let text = one_line(text);
     let start = &text[..text.floor_char_boundary(110)];
@@ -56,7 +53,7 @@ fn opening(text: &str) -> String {
     }
 }
 
-/// The service's own claim, or `?` when it makes none.
+// The service's own claim, or `?` when it makes none.
 fn effect(tool: &Tool) -> &'static str {
     match tool.annotations.as_ref().and_then(|own| own.read_only_hint) {
         Some(true) => "read ",
@@ -74,7 +71,6 @@ fn line(tool: &Tool) -> String {
         + "\n"
 }
 
-/// One line a tool, so `grep` works on it.
 pub fn tools(service: &str, command: &str, listing: &Listing) -> String {
     let mut out = format!(
         "{service} has {}. `{command} TOOL --help` shows one, `{command} --search WORDS` \
@@ -93,7 +89,6 @@ fn left_out((tool, fault): &(Tool, HeaderFault)) -> String {
 
 const BEST: usize = 15;
 
-/// The tools that hold the words, the best match first. A word in the name counts most.
 pub fn search(service: &str, command: &str, listing: &Listing, wanted: &str) -> String {
     let words: Vec<String> = wanted.split_whitespace().map(str::to_lowercase).collect();
     let mut hits: Vec<(usize, &Tool)> = listing
@@ -200,7 +195,7 @@ pub fn tool(command: &str, tool: &Tool) -> String {
     out
 }
 
-/// What each of the tool's forms wants beyond what they all want, or nothing when one wants no more.
+// What each of the tool's forms wants beyond what they all want, or nothing when one wants no more.
 fn ways(schema: &Schema, root: &Root, forms: &[&Value]) -> Vec<String> {
     let mut out = Vec::new();
     for form in forms {
@@ -238,7 +233,6 @@ fn argument(schema: &Schema, key: &str, own: &Value, required: bool) -> String {
         .into_iter()
         .chain(&shapes)
         .find_map(|shape| shape.get("default").filter(|value| !value.is_null()));
-    // `--help` alone is always this page.
     let equals = if key == "help" { '=' } else { ' ' };
     let mut out = format!("  --{key}{equals}{}", word(schema, own));
     if required {
@@ -278,7 +272,6 @@ fn argument(schema: &Schema, key: &str, own: &Value, required: bool) -> String {
     out
 }
 
-/// What goes after a flag, short enough to read: `TEXT`, `open|closed`, `column=TEXT,op=TEXT`.
 pub fn word(schema: &Schema, wanted: &Value) -> String {
     let shapes = schema.shapes(wanted);
     let is_text = |shape: &Value| kind(shape) == Kind::Text;
@@ -368,7 +361,6 @@ fn pairs(schema: &Schema, object: &Value) -> String {
     }
 }
 
-/// What only JSON can say, as its outline: `{name: TEXT, tags?: [TEXT]}`.
 fn json(schema: &Schema, shape: &Value, depth: usize) -> String {
     let inner = |own: &Value| {
         join(schema.shapes(own).iter().map(|shape| match kind(shape) {

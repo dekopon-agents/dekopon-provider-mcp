@@ -1,6 +1,3 @@
-//! What a broker does with one command: the words become a proposal, the proposal is authorized
-//! under a grant, and every request the component sends can be put to Cedar.
-
 use crate::server::server;
 use dekopon_broker_host::{
     BoundCredential, BrokerHostError, BrokerHostLimits, BrokerHostOptions, BrokerProviderRegistry,
@@ -31,7 +28,6 @@ pub struct Output {
     pub stderr: String,
 }
 
-/// What the broker says when a request falls outside the grant or the policy.
 const REFUSED_BY_THE_BROKER: u8 = 126;
 
 struct Broker {
@@ -39,7 +35,7 @@ struct Broker {
     registry: BrokerProviderRegistry,
 }
 
-/// One for the whole test run: loading compiles the component.
+// One for the whole test run: loading compiles the component.
 fn broker() -> &'static Broker {
     static BROKER: OnceLock<Broker> = OnceLock::new();
     BROKER.get_or_init(|| {
@@ -68,7 +64,6 @@ fn broker() -> &'static Broker {
     })
 }
 
-/// The login a command names, which the broker is asked for and this provider never sees.
 pub fn named_login(line: &str) -> Option<SecretUseProposal> {
     let Broker { runtime, registry } = broker();
     let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
@@ -81,7 +76,6 @@ pub fn named_login(line: &str) -> Option<SecretUseProposal> {
     }
 }
 
-/// Runs `mcp` with these words, split at spaces.
 pub fn mcp(line: &str) -> Output {
     let words: Vec<&str> = line.split_whitespace().collect();
     run(&words, None, None)
@@ -190,7 +184,6 @@ pub fn synthetic_value() -> String {
     "x".repeat(24)
 }
 
-/// Use the published binding, moving only the tracker endpoint to the fixture.
 fn tracker_grant() -> SecretUseGrant {
     let map: Value = serde_json::from_str(include_str!("../../examples/tracker/secret-map.json"))
         .expect("example map");
@@ -221,7 +214,7 @@ fn tracker_grant() -> SecretUseGrant {
     serde_json::from_value(binding).expect("tracker grant")
 }
 
-/// The grant the README shows, with this machine's server added.
+// The grant from `examples/tracker/broker.yaml`, with the test server on loopback.
 fn grant() -> ExecutionConstraints {
     ExecutionConstraints {
         timeout_ms: 30_000,

@@ -1,6 +1,3 @@
-//! A small MCP server for each way a service can behave. It checks what the specification tells a
-//! server to check, and keeps every request it got.
-
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -12,12 +9,10 @@ pub struct Server {
     seen: Mutex<BTreeMap<String, Vec<Seen>>>,
 }
 
-/// One request as it arrived.
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub headers: BTreeMap<String, String>,
     pub body: Value,
-    /// The body before anything read its numbers.
     pub raw: String,
 }
 
@@ -31,10 +26,8 @@ impl Seen {
     }
 }
 
-/// A number no 64-bit type holds, which must reach the reader digit for digit.
 pub const BIG: &str = "12345678901234567890123";
 
-/// The name of a login no broker here holds.
 pub const LOGIN: &str = "drn:secret:mcp/private";
 
 const SERVICES: [(&str, &str); 25] = [
@@ -122,7 +115,6 @@ impl Server {
             .collect()
     }
 
-    /// Every request a service got so far.
     pub fn seen(&self, service: &str) -> Vec<Seen> {
         let seen = self.seen.lock().expect("log");
         seen.get(service).cloned().unwrap_or_default()
@@ -166,7 +158,6 @@ impl Reply {
             Reply::Page(status, body) => (status, "content-type: text/html", body.to_owned()),
             Reply::HangUp => return,
         };
-        // A client that has gone away is its own test's business.
         write!(
             stream,
             "HTTP/1.1 {status} -\r\n{headers}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -279,7 +270,6 @@ fn reply(service: &str, seen: &Seen, before: usize) -> Reply {
     }
 }
 
-/// What 2026-07-28 tells a server to check on every request.
 fn on_its_own(seen: &Seen) -> Result<(), String> {
     let params = &seen.body["params"];
     let meta = &params["_meta"];
@@ -293,7 +283,6 @@ fn on_its_own(seen: &Seen) -> Result<(), String> {
     wanted.push(("mcp-param-tenant".to_owned(), tenant));
     for (name, value) in wanted {
         let header = seen.header(&name);
-        // This server's test values that need MCP's Base64 wrapping, unwrapped.
         let header = header.map(|own| {
             if own == "=?base64?bsOpZQ==?=" {
                 "née"
@@ -315,8 +304,8 @@ fn on_its_own(seen: &Seen) -> Result<(), String> {
     Ok(())
 }
 
-/// A service from before 2026-07-28: nothing without its handshake, which it answers with an even
-/// older version than the one it was offered.
+// A service from before 2026-07-28: nothing without its handshake, which it answers with an even
+// older version than the one it was offered.
 fn on_the_handshake(service: &str, seen: &Seen) -> Result<Value, Reply> {
     if seen.method() == "initialize" {
         return if seen.body["params"]["protocolVersion"] == "2025-11-25" {

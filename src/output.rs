@@ -1,9 +1,6 @@
-//! A tool's result, as a command prints it.
-
 use crate::failure::Failed;
 use crate::wire::{Block, CallResult};
 
-/// The structured JSON just as the service wrote it, or the text when there is none.
 pub fn print(result: CallResult) -> Result<String, Failed> {
     match result.result_type.as_deref() {
         None | Some("complete") => {}

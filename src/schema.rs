@@ -1,14 +1,12 @@
-//! A tool's input schema, read the way a command line needs it. JSON Schema is open-ended, so what
-//! this doesn't know it lets through: the service has the last word.
+// A tool's input schema, read the way a command line needs it. JSON Schema is open-ended, so what
+// this doesn't know it lets through: the service has the last word.
 
 use serde_json::{Map, Number, Value, json};
 use std::fmt;
 
-/// Kept whole because `$ref` points back into it.
+// Kept whole because `$ref` points back into it.
 pub struct Schema<'a>(pub &'a Value);
 
-/// The top level of an input schema: every argument a call may carry, and those it must. A union
-/// there has several forms, and a call is one of them.
 #[derive(Clone)]
 pub struct Root {
     pub properties: Map<String, Value>,
@@ -28,14 +26,12 @@ pub enum Kind {
     Any,
 }
 
-/// What an object takes beyond the names it lists.
 pub enum Extra<'a> {
     None,
     Any,
     Of(&'a Value),
 }
 
-/// Why a value doesn't fit its schema.
 #[derive(Debug)]
 pub enum Misfit {
     Wants {
@@ -60,7 +56,6 @@ pub enum Misfit {
 }
 
 impl Misfit {
-    /// Everything wrong with one value, or `Ok` when nothing is.
     pub fn all(mut found: Vec<Self>) -> Result<(), Self> {
         match (found.pop(), found.is_empty()) {
             (None, _) => Ok(()),
@@ -72,7 +67,7 @@ impl Misfit {
         }
     }
 
-    /// The more useful of two reasons: a value that names a shape's own keys was meant for it.
+    // The more useful of two reasons: a value that names a shape's own keys was meant for it.
     pub fn nearer(have: Option<Self>, new: Self) -> Self {
         match (have, new) {
             (Some(Self::NoKey { .. }) | None, new) if !matches!(new, Self::NoKey { .. }) => new,
@@ -116,7 +111,6 @@ impl fmt::Display for Misfit {
     }
 }
 
-/// Ends a sentence: with the nearest right name when there is one, or with a full stop.
 pub fn did_you_mean(prefix: &str, near: &Option<String>) -> String {
     match near {
         Some(near) => format!("; did you mean {prefix}{near}?"),
@@ -176,18 +170,16 @@ pub fn extra(schema: &Value) -> Extra<'_> {
     }
 }
 
-/// Whether names beyond the listed ones are ruled out, which JSON Schema does only when told to.
+// Whether names beyond the listed ones are ruled out, which JSON Schema does only when told to.
 pub fn is_closed(schema: &Value) -> bool {
     schema.get("additionalProperties") == Some(&Value::Bool(false))
         && schema.get("patternProperties").is_none()
 }
 
-/// Whether a number is written without a fraction or an exponent, however long it is.
 pub fn is_whole(number: &Number) -> bool {
     !number.to_string().contains(['.', 'e', 'E'])
 }
 
-/// A value as a person types it: a string without its quotes.
 pub fn text(value: &Value) -> String {
     value
         .as_str()
@@ -201,8 +193,8 @@ fn plain(name: &str) -> String {
         .collect()
 }
 
-/// The service's own spelling first; `order-by` and `orderBy` also find `order_by` when only one
-/// name fits.
+// The service's own spelling first; `order-by` and `orderBy` also find `order_by` when only one
+// name fits.
 pub fn find<'n>(want: &str, names: &[&'n str]) -> Option<&'n str> {
     if let Some(exact) = names.iter().find(|name| **name == want) {
         return Some(exact);
@@ -223,7 +215,6 @@ pub fn nearest(want: &str, names: &[&str]) -> Option<String> {
         .map(|(_, name)| (*name).to_owned())
 }
 
-/// `branch` laid over `base`, as when both sides of an `allOf` hold.
 fn overlay(base: &Value, branch: &Value) -> Value {
     let mut out = base.as_object().cloned().unwrap_or_default();
     for (key, value) in branch.as_object().into_iter().flatten() {
@@ -246,8 +237,6 @@ fn overlay(base: &Value, branch: &Value) -> Value {
 }
 
 impl Root {
-    /// What these forms take together. An argument whose schema differs between them takes any of
-    /// the schemas, and only what every form needs is required.
     pub fn of(forms: &[&Value]) -> Self {
         let mut schemas: Map<String, Value> = Map::new();
         for (key, own) in forms.iter().flat_map(|form| props(form)) {
@@ -280,12 +269,10 @@ impl Root {
     }
 }
 
-/// How far references and unions are followed: past any published schema, short of a loop.
+// How far references and unions are followed: past any published schema, short of a loop.
 const DEEPEST: usize = 16;
 
 impl Schema<'_> {
-    /// Every single-typed shape a value may take, with references, unions and type lists opened
-    /// up. Never empty.
     pub fn shapes(&self, schema: &Value) -> Vec<Value> {
         let mut out = Vec::new();
         self.open(schema, 0, &mut out);
@@ -351,18 +338,15 @@ impl Schema<'_> {
         out.push(schema.clone());
     }
 
-    /// Each whole set of arguments the top level allows: one, unless there is a union.
     pub fn forms(&self) -> Vec<Value> {
         self.shapes(self.0)
     }
 
-    /// Whether a value fits, down to names inside nested objects.
     pub fn check(&self, value: &Value, schema: &Value) -> Result<(), Misfit> {
         let mut inner = None;
         for shape in self.shapes(schema) {
             match self.check_one(value, &shape) {
                 Fit::Yes => return Ok(()),
-                // The value has the right type, so this reason is the useful one.
                 Fit::Inside(why) => inner = Some(Misfit::nearer(inner, why)),
                 Fit::No => {}
             }

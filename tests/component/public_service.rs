@@ -1,5 +1,5 @@
-//! One call to a public service that needs no login. It leaves this machine, so it runs only when
-//! asked: `cargo test --test component -- --ignored`.
+// One call to a public service that needs no login. It leaves this machine, so it runs only when
+// asked: `cargo test --test component -- --ignored`.
 
 use crate::broker::{json, mcp};
 
