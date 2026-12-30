@@ -151,7 +151,6 @@ fn answer(http: &Http, settings: &McpSettings, input: &CallInput) -> Result<Stri
     }
 }
 
-/// What the words after a service's name ask for.
 enum Ask<'a> {
     List,
     Search(String),

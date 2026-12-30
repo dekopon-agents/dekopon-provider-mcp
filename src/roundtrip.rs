@@ -1,6 +1,3 @@
-//! Random valid arguments for every tool of two public services, written as the words a person
-//! would type, read back, and compared. Then words broken on purpose, which must all be refused.
-
 use crate::args::{Mistake, Parsed, parse};
 use crate::schema::{Kind, Root, Schema, choices, keys, kind, props, required, text};
 use serde_json::{Map, Value, json};
@@ -9,7 +6,6 @@ const GITHUB: &str = include_str!("../tests/lists/github.json");
 const DEEPWIKI: &str = include_str!("../tests/lists/deepwiki.json");
 const CALLS_PER_TOOL: usize = 200;
 
-/// Text chosen to look like something else: a flag, a pair, a list, a number, JSON.
 const TEXTS: [&str; 28] = [
     "--help",
     "-h",
@@ -41,7 +37,7 @@ const TEXTS: [&str; 28] = [
     "-",
 ];
 
-/// Xorshift: the same calls on every run, so a failure can be run again.
+// Xorshift: the same calls on every run, so a failure can be run again.
 struct Dice(u64);
 
 impl Dice {
@@ -61,7 +57,6 @@ impl Dice {
     }
 }
 
-/// A value the schema allows.
 fn value(schema: &Schema, wanted: &Value, depth: usize, dice: &mut Dice) -> Value {
     let shapes = schema.shapes(wanted);
     let shape = dice.pick(&shapes).clone();
@@ -132,7 +127,6 @@ fn value(schema: &Schema, wanted: &Value, depth: usize, dice: &mut Dice) -> Valu
     }
 }
 
-/// Whether text stays text where the schema takes other kinds as well.
 fn stays_text(given: &str, shapes: &[Value]) -> bool {
     let has = |wanted: &[Kind]| shapes.iter().any(|shape| wanted.contains(&kind(shape)));
     let only_choices = shapes.iter().all(|shape| kind(shape) == Kind::Choice);
@@ -147,7 +141,6 @@ fn stays_text(given: &str, shapes: &[Value]) -> bool {
         }
 }
 
-/// One plain word for a value, or `None` when only JSON will do.
 fn plain(schema: &Schema, value: &Value, wanted: &Value) -> Option<String> {
     match value {
         Value::Array(_) | Value::Object(_) => None,
@@ -156,7 +149,6 @@ fn plain(schema: &Schema, value: &Value, wanted: &Value) -> Option<String> {
     }
 }
 
-/// `key=value,key=value`, or `None` when a value in it needs JSON.
 fn pairs(schema: &Schema, value: &Value, wanted: &Value) -> Option<String> {
     let object = value.as_object().filter(|object| !object.is_empty())?;
     let shapes = schema.shapes(wanted);
@@ -188,7 +180,6 @@ fn pairs(schema: &Schema, value: &Value, wanted: &Value) -> Option<String> {
         if word.starts_with('"') {
             return None;
         }
-        // A comma ends a value only when `word=` follows, so only then does it need quotes.
         let ends_early = word.split(',').skip(1).any(|rest| rest.contains('='));
         if value.is_string() && ends_early {
             if word.contains('"') {
@@ -201,7 +192,6 @@ fn pairs(schema: &Schema, value: &Value, wanted: &Value) -> Option<String> {
     Some(parts.join(","))
 }
 
-/// A list as `a,b,"c, d"`, one word an entry, or `None` when an entry needs JSON.
 fn entries(schema: &Schema, list: &[Value], items: &Value) -> Option<Vec<String>> {
     let shapes = schema.shapes(items);
     let simple = |shape: &Value| matches!(kind(shape), Kind::Text | Kind::Integer | Kind::Choice);
@@ -227,7 +217,6 @@ fn entries(schema: &Schema, list: &[Value], items: &Value) -> Option<Vec<String>
         .collect()
 }
 
-/// The arguments as words, in one of the forms the help page teaches.
 fn words(input: &Value, arguments: &Map<String, Value>, dice: &mut Dice) -> Vec<String> {
     let schema = Schema(input);
     let root = root(&schema);
@@ -252,7 +241,6 @@ fn words(input: &Value, arguments: &Map<String, Value>, dice: &mut Dice) -> Vec<
             format!("--{}", key.replace('_', "-"))
         };
         let mut say = |word: String| {
-            // Help asked for alone is help, so as a value it goes behind the `=`.
             if dice.coin() && !matches!(word.as_str(), "--help" | "-h") {
                 out.extend([flag.clone(), word]);
             } else {
@@ -371,7 +359,6 @@ fn every_broken_call_is_refused(tool: &Value, dice: &mut Dice) {
     for _ in 0..CALLS_PER_TOOL / 4 {
         let whole = arguments(input, dice);
         let said = words(input, &whole, dice);
-        // `--args` is sent as written, by design.
         if said.iter().any(|word| word == "--args") {
             continue;
         }

@@ -6,18 +6,14 @@ use dekopon_provider_sdk::provider::{Code, Failure, HttpErrorCode};
 use std::fmt;
 use std::io;
 
-/// Everything that ends a command early. Each message says what to do next.
 #[derive(Debug)]
 pub enum McpError {
-    /// Refused here, before any tool was called.
     Refused(Refusal),
-    /// The service gave no tool list.
     NoList {
         service: String,
         tool_requested: bool,
         fault: Fault,
     },
-    /// The tool was called, and this is how it went wrong.
     Call {
         service: String,
         command: String,
@@ -59,9 +55,7 @@ pub enum Refusal {
 
 #[derive(Debug)]
 pub enum Failed {
-    /// The tool's own words.
     Tool(String),
-    /// The questions the service asked instead of answering.
     Asked(String),
     UnknownResult(String),
     Fault(Fault),

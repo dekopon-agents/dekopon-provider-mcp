@@ -1,18 +1,14 @@
 #!/bin/sh
-# From the repository root, check the README as printed, then enable the tracker login.
+# From the repository root: check the example, then check it again with the tracker's login.
 set -eu
 umask 077
 work=$(mktemp -d /tmp/mcp.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-cp "${DEKOPON_PROVIDER_COMPONENT:?build the component first}" "$work/mcp-provider.wasm"
+cp "${DEKOPON_PROVIDER_COMPONENT:-mcp-provider.wasm}" "$work/mcp-provider.wasm"
 chmod 600 "$work/mcp-provider.wasm"
 
-blocks() {
-    awk -v lang="$1" '$0 == "```" lang { copy=1; next } $0 == "```" { copy=0 } copy' README.md
-}
-
-blocks yaml > "$work/public.yaml"
-blocks cedar > "$work/policies.cedar"
+cp examples/tracker/broker.yaml "$work/public.yaml"
+cat examples/tracker/open.cedar examples/tracker/named-tools.cedar > "$work/policies.cedar"
 dekopon-brokerd check "$work/public.yaml" --materialized
 
 sed 's/# secret:/secret:/' "$work/public.yaml" > "$work/tracker.yaml"

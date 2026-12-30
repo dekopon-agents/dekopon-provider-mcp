@@ -1,4 +1,3 @@
-//! The built component on the real broker host, against a real HTTP server on this machine.
 #![allow(clippy::expect_used, clippy::panic)]
 
 mod broker;
